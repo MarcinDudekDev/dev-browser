@@ -7,7 +7,13 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$SCRIPT_DIR"
 
 # Parse command line arguments
-HEADLESS=false
+# HEADLESS from the environment is honoured as an OPT-IN (asrowerowy-system
+# msg#5532). The default stays headful on purpose: headless WebGL is SwiftShader
+# software rendering (3D pages like the-secrets-project's Sirtet need the GPU,
+# measured 2026-10-06), and headless is easier for anti-bot to detect in stealth
+# mode. Focus theft is handled in the launcher (quiet launch + background tabs),
+# not by hiding the browser.
+case "${HEADLESS:-false}" in true|1) HEADLESS=true ;; *) HEADLESS=false ;; esac
 while [[ "$#" -gt 0 ]]; do
     case $1 in
         --headless) HEADLESS=true ;;

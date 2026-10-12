@@ -149,10 +149,20 @@ start_server() {
 
     log_debug "start_server called for mode=$mode (port=$SERVER_PORT)"
 
-    # Fast path: already healthy (no lock needed)
+    # Fast path: already healthy (no lock needed). An explicit `--server`
+    # (DEV_BROWSER_DEEP_HEALTH=1) also proves the browser can still open a tab:
+    # a wedged Chrome passes the shallow check forever (msg#5807).
     if check_server_health; then
-        log_debug "Server already healthy for mode $mode"
-        return 0
+        if [[ "${DEV_BROWSER_DEEP_HEALTH:-0}" != 1 ]] || check_server_health_deep; then
+            log_debug "Server already healthy for mode $mode"
+            return 0
+        fi
+        echo "Server answers but its browser cannot open a tab (wedged) - restarting it..." >&2
+        if is_our_server; then
+            # Wedged: every session's tabs are stuck already, as with a dead
+            # browser, so the shared-session guard must not block the recovery.
+            stop_server --force
+        fi
     fi
 
     # Cooldown: don't restart if we just restarted recently

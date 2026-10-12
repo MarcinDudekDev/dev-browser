@@ -743,14 +743,34 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   });
 
   // GET /health - quick health check (verifies browser context is alive)
-  app.get("/health", async (_req: Request, res: Response): Promise<void> => {
+  app.get("/health", async (req: Request, res: Response): Promise<void> => {
     try {
       // Verify context is actually functional, not just that Express is running
       await context.pages();
-      res.status(HTTP.OK).send("ok");
     } catch { void 0; /* best-effort: browser context is dead */
       res.status(HTTP.SERVICE_UNAVAILABLE).send("browser-dead");
+      return;
     }
+    // ?deep=1 — prove the BROWSER still works, not just the cached page list.
+    // the-secrets-project 2026-10-12 (msg#5807): a 13-day-old dev Chrome had
+    // every tab stuck on loading and new targets hanging, yet context.pages()
+    // (a cached list) kept /health at "ok", so `--server` called it healthy and
+    // did nothing. Only the explicit --server path asks for this; it creates one
+    // background tab (no focus steal), evaluates in it and closes it.
+    if (req.query.deep !== "1") { res.status(HTTP.OK).send("ok"); return; }
+    let probe: Page | null = null;
+    const work = (async (): Promise<boolean> => {
+      probe = await createPageQuietly();
+      return (await probe.evaluate((): number => 1 + 1)) === 2;
+    })();
+    const timeout = new Promise<boolean>((resolve: (v: boolean) => void): void => {
+      setTimeout((): void => { resolve(false); }, 10_000);
+    });
+    let ok = false;
+    try { ok = await Promise.race([work, timeout]); } catch { ok = false; }
+    const toClose: Page | null = probe;
+    if (toClose) { void (toClose as Page).close().catch((): void => { void 0; }); }
+    res.status(ok ? HTTP.OK : HTTP.SERVICE_UNAVAILABLE).send(ok ? "ok" : "browser-wedged");
   });
 
   // GET /pages - list all pages

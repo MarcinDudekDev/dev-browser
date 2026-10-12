@@ -36,12 +36,25 @@ get_mode_ports() {
     esac
 }
 
-# Get current mode (from env or file)
+# The persisted mode is PER SESSION (project prefix), never global.
+# the-secrets-project 2026-10-12 (msg#5807): one session's --stealth wrote a single
+# shared browser_mode file, so every OTHER session's bare commands followed it — a
+# bare --stop hit the stealth server instead of the wedged dev one, and a scan
+# landed in the stealth Chrome logged out. A leftover global file is ignored.
+mode_file() {
+    local p
+    p=$(get_project_prefix | tr -c 'A-Za-z0-9._-' '_')
+    printf '%s/browser_mode.%s' "$SKILL_TMP_DIR" "${p:-default}"
+}
+
+# Get current mode (from env or this session's file)
 get_current_mode() {
+    local f
+    f=$(mode_file)
     if [[ -n "$BROWSER_MODE" ]]; then
         echo "$BROWSER_MODE"
-    elif [[ -f "$SKILL_TMP_DIR/browser_mode" ]]; then
-        cat "$SKILL_TMP_DIR/browser_mode"
+    elif [[ -f "$f" ]]; then
+        cat "$f"
     else
         echo "dev"
     fi
@@ -247,7 +260,15 @@ check_server_health() {
 is_our_server() {
     local r
     r=$(curl -s --connect-timeout 1 -m 2 "http://localhost:$SERVER_PORT/health" 2>/dev/null)
-    [[ "$r" == "ok" || "$r" == "browser-dead" ]]
+    [[ "$r" == "ok" || "$r" == "browser-dead" || "$r" == "browser-wedged" ]]
+}
+
+# Deep health (explicit --server only): can the browser still open, run and
+# close a tab? "ok" | "browser-wedged" | "browser-dead". msg#5807.
+check_server_health_deep() {
+    local r
+    r=$(curl -s --connect-timeout 1 -m 15 "http://localhost:$SERVER_PORT/health?deep=1" 2>/dev/null)
+    [[ "$r" == "ok" ]]
 }
 
 # Ensure server is healthy, auto-restart once if dead. Exit 1 on failure.
@@ -301,7 +322,9 @@ get_project_prefix() {
     # Priority 1: tmux session name (most reliable — constant per window)
     if [[ -n "$TMUX" ]]; then
         local tmux_session
-        tmux_session=$(tmux display-message -p '#S' 2>/dev/null)
+        # -t $TMUX_PANE: without it tmux may answer with the ACTIVE client's
+        # session (somebody else's), same bug class as report-meta session.
+        tmux_session=$(tmux display-message -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#S' 2>/dev/null)
         if [[ -n "$tmux_session" ]]; then
             result="$tmux_session"
         fi

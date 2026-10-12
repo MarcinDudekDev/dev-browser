@@ -271,7 +271,7 @@ export PAGE_NAME
 export QUIET_CONSOLE
 # Persist mode so subsequent commands (screenshot, inspect) use the same server
 if [[ -n "$BROWSER_MODE" ]]; then
-    echo "$BROWSER_MODE" > "$SKILL_TMP_DIR/browser_mode"
+    echo "$BROWSER_MODE" > "$(mode_file)"
 fi
 export BROWSER_MODE
 # Re-initialize mode vars with current mode (env or persisted file)
@@ -284,7 +284,7 @@ case "$1" in
     --server|--stop|--status)
         source "$LIB_DIR/server.sh"
         case "$1" in
-            --server) start_server; exit $? ;;
+            --server) DEV_BROWSER_DEEP_HEALTH=1 start_server; exit $? ;;
             --stop) shift; stop_server "$@"; exit $? ;;
             --status) server_status; exit 0 ;;
         esac

@@ -690,9 +690,17 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   // frontmost sampler: plain createTarget -> "Google Chrome for Testing" frontmost
   // within 28ms; createTarget {background: true} -> the frontmost app never
   // changes, even when the tab needs a brand-new window. Playwright still sees
-  // the page (browser-level auto-attach), and screenshots of a background tab
-  // render normally. `background` is documented as Mac/Android-only, which is
-  // exactly where the theft happens.
+  // the page (browser-level auto-attach). `background` is documented as
+  // Mac/Android-only, which is exactly where the theft happens.
+  //
+  // newWindow: true is REQUIRED with it (2026-10-13, dev-browser#5, kiedy
+  // msg#5872). Only a window's ACTIVE tab renders: a background tab in the
+  // existing (hidden, --no-startup-window) window ran 0 requestAnimationFrame
+  // ticks in 1 s and Page.captureScreenshot never returned, so every
+  // --screenshot and every Playwright "stable"/font wait hung. Measured on the
+  // live dev Chrome over raw CDP: {background:true} -> 0 fps, screenshot timeout;
+  // {background:true, newWindow:true} -> 61 fps, screenshot in ms. lsappinfo
+  // front stayed on the user's app for 1.5 s in both cases: no focus theft.
   //
   // The osascript restoreFocus() path stays as a FALLBACK only: it needs the
   // Automation -> System Events TCC grant, which this launch context does not
@@ -710,7 +718,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       quietSessionContext = context;
     }
     const before = new Set<Page>(context.pages());
-    const { targetId } = await quietSession.send("Target.createTarget", { url: "about:blank", background: true });
+    const { targetId } = await quietSession.send("Target.createTarget", { url: "about:blank", background: true, newWindow: true });
     // Playwright surfaces the new target in context.pages() a few ms later; pick
     // it out by targetId so a concurrent create from another session can't be
     // mistaken for ours.
@@ -756,12 +764,23 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     // every tab stuck on loading and new targets hanging, yet context.pages()
     // (a cached list) kept /health at "ok", so `--server` called it healthy and
     // did nothing. Only the explicit --server path asks for this; it creates one
-    // background tab (no focus steal), evaluates in it and closes it.
+    // background window (no focus steal), evaluates in it, waits for one animation
+    // frame, takes an 8x8 screenshot and closes it.
     if (req.query.deep !== "1") { res.status(HTTP.OK).send("ok"); return; }
     let probe: Page | null = null;
     const work = (async (): Promise<boolean> => {
       probe = await createPageQuietly();
-      return (await probe.evaluate((): number => 1 + 1)) === 2;
+      if ((await probe.evaluate((): number => 1 + 1)) !== 2) return false;
+      // A Chrome that evaluates but never RENDERS is wedged too (dev-browser#5):
+      // every screenshot and every Playwright "stable" wait hangs. Require one
+      // animation frame and a tiny screenshot inside the same 10 s budget.
+      const ticked = await probe.evaluate((): Promise<boolean> => new Promise((resolve: (v: boolean) => void): void => {
+        (globalThis as unknown as { requestAnimationFrame: (cb: () => void) => number }).requestAnimationFrame((): void => { resolve(true); });
+        setTimeout((): void => { resolve(false); }, 2000);
+      }));
+      if (!ticked) return false;
+      await probe.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 }, timeout: 4000 });
+      return true;
     })();
     const timeout = new Promise<boolean>((resolve: (v: boolean) => void): void => {
       setTimeout((): void => { resolve(false); }, 10_000);

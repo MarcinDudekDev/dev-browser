@@ -54,7 +54,10 @@ SERVER
                                open pages (the server is SHARED) — use
                                --cleanup --mine to close only your own tabs,
                                or --force to kill everything anyway.
-    --status                   Show all server states
+                               Acts on THIS session's pinned mode, not dev:
+                               always name it (--dev --stop, --stealth --stop).
+                               BROWSER_MODE=... env is ignored.
+    --status                  Show all server states
 
 MODES
     --dev       Default mode (normal testing)

@@ -57,7 +57,7 @@ SERVER
                                Acts on THIS session's pinned mode, not dev:
                                always name it (--dev --stop, --stealth --stop).
                                BROWSER_MODE=... env is ignored.
-    --status                  Show all server states
+    --status                   Show all server states
 
 MODES
     --dev       Default mode (normal testing)

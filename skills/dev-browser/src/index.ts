@@ -693,14 +693,34 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   // the page (browser-level auto-attach). `background` is documented as
   // Mac/Android-only, which is exactly where the theft happens.
   //
-  // newWindow: true is REQUIRED with it (2026-10-13, dev-browser#5, kiedy
-  // msg#5872). Only a window's ACTIVE tab renders: a background tab in the
-  // existing (hidden, --no-startup-window) window ran 0 requestAnimationFrame
-  // ticks in 1 s and Page.captureScreenshot never returned, so every
-  // --screenshot and every Playwright "stable"/font wait hung. Measured on the
-  // live dev Chrome over raw CDP: {background:true} -> 0 fps, screenshot timeout;
-  // {background:true, newWindow:true} -> 61 fps, screenshot in ms. lsappinfo
-  // front stayed on the user's app for 1.5 s in both cases: no focus theft.
+  // All quiet pages are TABS IN ONE SHARED WINDOW (2026-10-16). fd61f81 gave
+  // every page its own window because, on the then-running Chromium, only a
+  // window's ACTIVE tab rendered: background tabs ran 0 rAF ticks and
+  // Page.captureScreenshot hung, taking every --screenshot and Playwright
+  // "stable"/font wait with it (dev-browser#5, kiedy msg#5872). Re-measured on
+  // Chrome for Testing 151.0.7922.34 (raw CDP on a scratch browser, plus a
+  // probe tab inside the live dev server's window): a background tab in the
+  // shared window reports visibilityState=visible, ticks ~60 rAF/s and
+  // screenshots in ~50ms — even inside a MINIMIZED window (~30fps). This CfT
+  // build does not hide background tabs at all, so a window per page was pure
+  // clutter. First create on a zero-window browser: bare {background:true}
+  // auto-materializes a normal visible window — newWindow is never needed.
+  //
+  // Alternatives measured and rejected (2026-10-16 raw-CDP probes, harness in
+  // test-one-window.ts):
+  //  - Target.activateTarget makes the tab render but ACTIVATES the app on
+  //    macOS (frontmost sampler: Brave -> "Google Chrome for Testing" in
+  //    <100ms, reproduced twice) — a focus steal, the thing we exist to avoid.
+  //  - createTarget's windowId parameter is silently IGNORED: the tab lands in
+  //    the app's front window regardless (measured twice, incl. on the live
+  //    dev server). Fine in practice — we only ever have one window.
+  //  - Emulation.setFocusEmulationEnabled is moot: nothing is hidden anyway.
+  //
+  // Safety valve: if a future Chromium DOES hide shared-window background tabs
+  // (visibilityState !== "visible" right after create), that page — and all
+  // later ones — fall back to the fd61f81 shape (own window), trading window
+  // sprawl for never-hanging screenshots. /health?deep still probes rAF +
+  // captureScreenshot and would flag a wedged browser.
   //
   // The osascript restoreFocus() path stays as a FALLBACK only: it needs the
   // Automation -> System Events TCC grant, which this launch context does not
@@ -708,6 +728,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   // server during a create), so on its own it never fired.
   let quietSession: CDPSession | null = null;
   let quietSessionContext: BrowserContext | null = null;  // invalidated on relaunch
+  // The shared automation window + a measured regime flag (hidden tabs freeze).
+  let quietWindowId: number | null = null;
+  let quietTabsThrottle = false;
 
   async function createPageQuietly(): Promise<Page> {
     if (browserMode === "user" || headless) return context.newPage();
@@ -716,22 +739,75 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     if (quietSessionContext !== context || !quietSession) {
       quietSession = await parent.newBrowserCDPSession();
       quietSessionContext = context;
+      quietWindowId = null;
+      quietTabsThrottle = false;
     }
-    const before = new Set<Page>(context.pages());
-    const { targetId } = await quietSession.send("Target.createTarget", { url: "about:blank", background: true, newWindow: true });
-    // Playwright surfaces the new target in context.pages() a few ms later; pick
-    // it out by targetId so a concurrent create from another session can't be
-    // mistaken for ours.
-    const deadline = Date.now() + TIMEOUTS.MEDIUM;
-    while (Date.now() < deadline) {
-      for (const candidate of context.pages()) {
-        if (before.has(candidate)) continue;
-        before.add(candidate);
-        if ((await getTargetId(candidate)) === targetId) return candidate;
+    const session = quietSession;
+
+    const create = async (newWindow: boolean): Promise<{ page: Page; targetId: string }> => {
+      const before = new Set<Page>(context.pages());
+      const { targetId } = await session.send("Target.createTarget", {
+        url: "about:blank",
+        background: true,
+        ...(newWindow ? { newWindow: true } : {}),
+      });
+      // Playwright surfaces the new target in context.pages() a few ms later; pick
+      // it out by targetId so a concurrent create from another session can't be
+      // mistaken for ours.
+      const deadline = Date.now() + TIMEOUTS.MEDIUM;
+      while (Date.now() < deadline) {
+        for (const candidate of context.pages()) {
+          if (before.has(candidate)) continue;
+          before.add(candidate);
+          if ((await getTargetId(candidate)) === targetId) return { page: candidate, targetId };
+        }
+        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 25); });
       }
-      await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 25); });
+      throw new Error(`Quiet page creation: target ${targetId} never surfaced in the context`);
+    };
+
+    let { page, targetId } = await create(quietTabsThrottle);
+
+    if (!quietTabsThrottle) {
+      // Track the shared window: tabs are expected to land in it because a
+      // bare {background:true} create goes to the app's front window and we
+      // only ever keep one. If a tab lands elsewhere while a registered page
+      // still sits in our window, that's cosmetic drift — warn, keep going;
+      // the tab still renders. If no page remains in the recorded window it
+      // died (its last tab closed) — adopt the new one.
+      try {
+        const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
+        if (quietWindowId === null) {
+          quietWindowId = windowId;
+        } else if (windowId !== quietWindowId) {
+          let sharedWindowAlive = false;
+          for (const entry of registry.values()) {
+            try {
+              const { windowId: w } = await session.send("Browser.getWindowForTarget", { targetId: entry.targetId });
+              if (w === quietWindowId) { sharedWindowAlive = true; break; }
+            } catch { void 0; /* entry's target may be gone — check the next */ }
+          }
+          if (sharedWindowAlive) {
+            console.warn(`Quiet page ${targetId} landed in window ${windowId}, expected shared window ${quietWindowId} — harmless but untidy`);
+          } else {
+            quietWindowId = windowId;
+          }
+        }
+      } catch { void 0; /* bookkeeping only — never fail a create over it */ }
+
+      // Rendering check (see header): on a Chromium that hides background
+      // tabs this answers "hidden" and we re-create the page as its own
+      // window instead — the fd61f81 shape. ~15ms per create.
+      const visibility = await page.evaluate("document.visibilityState").catch((): string => "visible");
+      if (visibility !== "visible") {
+        console.warn(`Quiet page ${targetId} reports visibilityState=${visibility} — this Chromium throttles background tabs, falling back to per-page windows`);
+        quietTabsThrottle = true;
+        try { await page.close(); } catch { void 0; /* already gone */ }
+        ({ page, targetId } = await create(true));
+      }
     }
-    throw new Error(`Quiet page creation: target ${targetId} never surfaced in the context`);
+
+    return page;
   }
 
   // Express server for page management

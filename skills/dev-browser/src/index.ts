@@ -2005,8 +2005,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     }
   });
 
-  // Start the server
-  const server = app.listen(port, (): void => {
+  // Start the server. Loopback only: this API drives a logged-in browser, and
+  // an all-interfaces bind let anyone on the same Wi-Fi drive it too.
+  const server = app.listen(port, "127.0.0.1", (): void => {
     console.log(`HTTP API server running on port ${port}`);
   });
 

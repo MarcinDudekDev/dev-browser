@@ -4,8 +4,11 @@
 // server.sh -> start-server.ts -> serve() -> launchBrowserContext) on spare ports
 // with a scratch DEV_BROWSER_HOME, and drives page create + goto + screenshot
 // through the client while sampling the frontmost app every ~40ms.
-// Three rounds on ONE profile:
+// Four rounds on ONE profile:
 //   fresh    - first launch on an empty profile
+//   zerowin  - every page closed while the browser stays running; the next
+//              create auto-materializes a window on a zero-window app — the
+//              prime suspect for the /e2e focus loss on Chromium 156
 //   crash    - Chromium SIGKILLed under a live server; the next page request
 //              makes ensureContext() relaunch it
 //   restart  - server and Chromium both SIGKILLed, server started again on the
@@ -24,6 +27,7 @@ import { join, dirname } from "path";
 import { tmpdir } from "os";
 import { fileURLToPath } from "url";
 import { connect } from "./src/client.js";
+import { argvContainsArg, argvOfPid, isPidAlive, singletonLockPid } from "./src/chrome-profile.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HTTP_PORT = 9340;
@@ -31,6 +35,9 @@ const CDP_PORT = 9341;
 const AUTOMATION_APP_RE = /Chrome for Testing|Chromium/i;
 const SAMPLE_MS = 40;
 const LATE_RAISE_MS = 1500;
+// Settle time between "all windows closed" and the first create on a
+// zero-window browser — the suspected focus-steal window on Chromium 156.
+const ZEROWIN_QUIET_MS = 5_000;
 // Chromium writes its session file a few seconds after tabs change; without a
 // pause the restart round has nothing to restore and cannot catch a restore raise.
 const SESSION_SAVE_MS = 12_000;
@@ -114,10 +121,63 @@ class Harness {
     throw new Error(`server never became healthy\n${this.log}`);
   }
 
-  // Our Chromium is the only process whose argv carries this scratch profile.
+  // PID-based kill, no pkill anywhere: the scratch Chromium writes
+  // SingletonLock in its user-data-dir (<home>/profiles/dev/browser-data —
+  // the same path serve() builds) as a "<hostname>-<pid>" symlink. We kill
+  // ONLY that pid, and only after ps proves its argv carries this exact
+  // --user-data-dir; a missing lock or a failed check kills nothing.
   async killBrowser(): Promise<void> {
-    await new Promise<void>((r): void => { execFile("pkill", ["-9", "-f", `${this.home}/profiles`], (): void => r()); });
-    await sleep(1000);
+    const userDataDir = join(this.home, "profiles", "dev", "browser-data");
+    const pid = singletonLockPid(userDataDir);
+    if (pid === null) {
+      console.log(`killBrowser: no SingletonLock in ${userDataDir} — nothing to kill`);
+      return;
+    }
+    const dirArg = `--user-data-dir=${userDataDir}`;
+    const cmd = argvOfPid(pid);
+    if (!argvContainsArg(cmd, dirArg)) {
+      console.log(`killBrowser: lock owner pid ${pid} argv lacks ${dirArg} (${cmd.trim() || "unreadable"}) — not ours, killing nothing`);
+      return;
+    }
+    try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    const deadline = Date.now() + 10_000;
+    while (isPidAlive(pid) && Date.now() < deadline) await sleep(100);
+    if (isPidAlive(pid)) console.log(`killBrowser: pid ${pid} still alive 10s after SIGKILL`);
+  }
+
+  // Page targets (type "page") open on THIS test's scratch CDP port.
+  private async pageTargetIds(): Promise<string[]> {
+    const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`);
+    const targets = (await res.json()) as { id: string; type: string }[];
+    return targets.filter((t): boolean => t.type === "page").map((t): string => t.id);
+  }
+
+  // Close EVERY page so the browser keeps running with zero windows — the
+  // state where the next create auto-materializes a visible window. Named
+  // pages go through the client so the server registry stays consistent;
+  // anything unnamed left over is closed through the scratch CDP port (9341)
+  // only — the shared dev/stealth servers are never touched.
+  async closeAllPages(): Promise<void> {
+    const client = await connect(`http://127.0.0.1:${HTTP_PORT}`);
+    try {
+      for (const name of await client.list()) {
+        try { await client.close(name); } catch (err) { console.log(`zerowin: close(${name}) failed: ${String(err)}`); }
+      }
+    } finally {
+      await client.disconnect();
+    }
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      const ids = await this.pageTargetIds();
+      if (ids.length === 0) return;
+      if (Date.now() >= deadline) throw new Error(`${ids.length} page target(s) still open 10s after close-all`);
+      for (const id of ids) {
+        // /json/close wants PUT on modern Chromium; GET covers older builds.
+        const put = await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${id}`, { method: "PUT" }).catch((): null => null);
+        if (!put?.ok) await fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${id}`).catch((): null => null);
+      }
+      await sleep(100);
+    }
   }
 
   killServers(): void {
@@ -161,6 +221,12 @@ async function main(): Promise<number> {
     await h.startServer();
     await h.drive("fresh", "focus-a", "https://example.com/");
 
+    h.phase = "zerowin:close-all";
+    await h.closeAllPages();
+    h.phase = "zerowin:quiet";
+    await sleep(ZEROWIN_QUIET_MS);
+    await h.drive("zerowin", "focus-z", "https://example.com/");
+
     h.phase = "crash:kill";
     await h.killBrowser();
     await h.drive("crash", "focus-b", "https://example.org/");
@@ -189,7 +255,7 @@ async function main(): Promise<number> {
     console.log(`FAIL: automation browser took focus during: ${[...h.stolenIn].join(", ")}`);
     return 1;
   }
-  console.log("PASS: automation browser never became frontmost (fresh, crash-relaunch, restart+restore)");
+  console.log("PASS: automation browser never became frontmost (fresh, zero-window create, crash-relaunch, restart+restore)");
   return 0;
 }
 

@@ -13,8 +13,8 @@
   },
   "dependencies": {
     "express": "^4.21.0",
-    "playwright": "^1.65.0",
-    "playwright-core": "^1.65.0",
+    "playwright": "^1.65.1",
+    "playwright-core": "^1.65.1",
     "yaml": "^2.8.2"
   },
   "devDependencies": {

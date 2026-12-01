@@ -12,6 +12,13 @@ export interface ServeOptions {
   browserMode?: BrowserMode;
   /** CDP port for user mode - where user's Chrome is listening */
   userCdpPort?: number;
+  /**
+   * Close a page nobody has touched for this long (ms). 0 disables.
+   * Default: DEV_BROWSER_IDLE_TTL_MIN minutes (30). Never applies in user mode.
+   */
+  idleTtlMs?: number;
+  /** How often the idle sweep runs (ms). Default: DEV_BROWSER_IDLE_SWEEP_SEC seconds (60). */
+  idleSweepIntervalMs?: number;
 }
 
 export interface GetPageRequest {

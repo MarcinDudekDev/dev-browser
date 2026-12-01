@@ -1,5 +1,5 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
-import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Frame, type Page } from "playwright";
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { execFile, spawn, type ChildProcess } from "child_process";
 import { join, isAbsolute, resolve } from "path";
@@ -53,6 +53,22 @@ const TIMEOUTS = {
   // settled, and POST /pages hung with no 503 (issue #4 follow-up, 2026-09-29).
   FETCH_ATTEMPT: 2000,
 } as const;
+
+// Idle-tab TTL (msg#10997, 2026-12-01): sessions open tabs in the shared
+// browser and never close them, and long-running sessions never reach the
+// SessionEnd hook that would. See sweepIdlePages().
+const DEFAULT_IDLE_TTL_MIN = 30;
+const DEFAULT_IDLE_SWEEP_SEC = 60;
+const MS_PER_SEC = 1000;
+const MS_PER_MIN = 60 * MS_PER_SEC;
+
+/** A non-negative number from the environment, or the fallback when unset/garbage. */
+function envNumber(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
 
 const LIMITS = {
   SMALL_STEP: 5,
@@ -266,6 +282,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   const profileDir = options.profileDir;
   const browserMode = options.browserMode ?? "dev";
   const userCdpPort = options.userCdpPort ?? DEFAULT_USER_CDP_PORT; // Default user Chrome CDP port
+  const idleTtlMs = options.idleTtlMs ?? envNumber("DEV_BROWSER_IDLE_TTL_MIN", DEFAULT_IDLE_TTL_MIN) * MS_PER_MIN;
+  const idleSweepIntervalMs = options.idleSweepIntervalMs
+    ?? envNumber("DEV_BROWSER_IDLE_SWEEP_SEC", DEFAULT_IDLE_SWEEP_SEC) * MS_PER_SEC;
 
   console.log(`Browser mode: ${browserMode}`);
 
@@ -668,6 +687,84 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     if (entry) entry.lastUsed = Date.now();
   }
 
+  // ── Idle-tab TTL ──────────────────────────────────────────────────
+  // Closes any tab nobody has touched for idleTtlMs (default 30 min), so a
+  // session that forgets its tabs, or never ends, stops holding ~85 MB of
+  // renderer per tab in the SHARED browser. "Touched" means:
+  //   - registered page: any HTTP request under /pages/:name (touchPage), or a
+  //     main-frame navigation (a script driving the page over CDP directly
+  //     never calls the HTTP API, but a working script navigates);
+  //   - unregistered tab (popups, tabs opened by hand or by a stray script):
+  //     first seen by the sweep, or its last main-frame navigation.
+  // A page with no navigation and no HTTP call for the whole TTL looks idle
+  // even if a human is typing into it; that is the accepted trade-off.
+  // NEVER runs in user mode: there the browser is the human's real Brave.
+  const unownedSeen = new WeakMap<Page, number>();
+  let sweepRunning = false;
+
+  function trackUnowned(page: Page, now: number): number {
+    const seen = unownedSeen.get(page);
+    if (seen !== undefined) return seen;
+    unownedSeen.set(page, now);
+    page.on("framenavigated", (frame: Frame): void => {
+      if (frame === page.mainFrame()) unownedSeen.set(page, Date.now());
+    });
+    return now;
+  }
+
+  async function closeIdle(page: Page, label: string, idleMs: number): Promise<void> {
+    console.log(`[idle-ttl] closing ${label} — idle ${Math.round(idleMs / MS_PER_SEC)}s > ${Math.round(idleTtlMs / MS_PER_SEC)}s, url=${page.url()}`);
+    try {
+      await withTimeout(page.close(), TIMEOUTS.MEDIUM, "page.close() timed out after 10s");
+    } catch (err) {
+      console.warn(`[idle-ttl] close of ${label} failed: ${String(err)}`);
+    }
+  }
+
+  /** One pass of the idle sweep. Returns what it closed (registered names, unregistered URLs). */
+  async function sweepIdlePages(): Promise<{ registered: string[]; unowned: string[] }> {
+    const closed = { registered: [] as string[], unowned: [] as string[] };
+    if (browserMode === "user" || idleTtlMs <= 0 || sweepRunning) return closed;
+    sweepRunning = true;
+    try {
+      const now = Date.now();
+      const registeredPages = new Set<Page>();
+      for (const [name, entry] of Array.from(registry.entries())) {
+        registeredPages.add(entry.page);
+        const idle = now - entry.lastUsed;
+        if (idle <= idleTtlMs) continue;
+        await closeIdle(entry.page, `registered page "${name}"`, idle);
+        // The page's own "close" listener also deletes it; only drop the entry
+        // if it still points at this page (a re-create may have replaced it).
+        if (registry.get(name) === entry) registry.delete(name);
+        closed.registered.push(name);
+      }
+      let pages: Page[] = [];
+      try { pages = context.pages(); } catch { void 0; /* context dead — ensureContext relaunches on next request */ }
+      for (const page of pages) {
+        if (registeredPages.has(page) || page.isClosed()) continue;
+        // Re-check: a POST /pages may have registered it since the snapshot.
+        if (Array.from(registry.values()).some((e: PageEntry): boolean => e.page === page)) continue;
+        const idle = now - trackUnowned(page, now);
+        if (idle <= idleTtlMs) continue;
+        const url = page.url();
+        await closeIdle(page, "unregistered tab", idle);
+        closed.unowned.push(url);
+      }
+    } finally {
+      sweepRunning = false;
+    }
+    return closed;
+  }
+
+  const idleSweepTimer = browserMode !== "user" && idleTtlMs > 0
+    ? setInterval((): void => { void sweepIdlePages().catch((err: unknown): void => { console.warn(`[idle-ttl] sweep failed: ${String(err)}`); }); }, idleSweepIntervalMs)
+    : null;
+  idleSweepTimer?.unref();
+  console.log(idleSweepTimer
+    ? `Idle-tab TTL: ${String(Math.round(idleTtlMs / MS_PER_SEC))}s (sweep every ${String(idleSweepIntervalMs / MS_PER_SEC)}s)`
+    : `Idle-tab TTL: off${browserMode === "user" ? " (user mode)" : ""}`);
+
   // Helper to get CDP targetId for a page (with timeout to prevent hangs)
   async function getTargetId(page: Page): Promise<string> {
     // User mode: CDPPage already knows its targetId (it created the tab).
@@ -881,7 +978,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       targets[name] = entry.targetId;
       activity[name] = { createdAt: entry.createdAt, lastUsed: entry.lastUsed };
     }
-    res.json({ ...response, targets, activity });
+    res.json({ ...response, targets, activity, idleTtlMs: idleSweepTimer ? idleTtlMs : 0 });
   });
 
   // POST /pages - get or create page
@@ -992,6 +1089,11 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       page.on("close", (): void => {
         stopIdleMovement(page);
         registry.delete(name);
+      });
+      // A main-frame navigation is activity too (scripts drive pages over CDP,
+      // bypassing the HTTP routes) — keeps a busy page clear of the idle TTL.
+      page.on("framenavigated", (frame: Frame): void => {
+        if (frame === page.mainFrame() && registry.get(name)?.page === page) touchPage(name);
       });
 
       // Inject stealth scripts for stealth mode (after registration)
@@ -2025,6 +2127,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   const cleanup = async (): Promise<void> => {
     if (cleaningUp) return;
     cleaningUp = true;
+    if (idleSweepTimer) clearInterval(idleSweepTimer);
 
     console.log("\nShutting down...");
 

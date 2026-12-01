@@ -105,6 +105,28 @@ cmd_cleanup() {
     local mode="${1:-blank}"
     local project_prefix="$2"
 
+    # --mine / --only with NO mode flag: a session's pages can sit on dev AND
+    # stealth, and the server scan below stops at the first live one (dev), so
+    # stealth pages were silently left open (msg#10997, 2026-12-01). Fan out to
+    # every live non-user server instead. The wrapper resets BROWSER_MODE to
+    # empty unless --dev/--stealth/--user was passed, so empty == no flag; an
+    # explicit flag still pins cleanup to that one server. User mode is left
+    # out: there CDP is the human's real Brave (`--user --cleanup --mine` still
+    # works when asked for by name). Each pass runs in a subshell so its
+    # SERVER_PORT/CDP_PORT stay local.
+    if [[ ( "$mode" == "--mine" || "$mode" == "--only" ) && -z "$BROWSER_MODE" ]]; then
+        local _m _any=0 _rc=0
+        for _m in dev stealth; do
+            local _p=($(get_mode_ports "$_m"))
+            curl -s --connect-timeout 1 "http://localhost:${_p[0]}/health" 2>/dev/null | grep -q ok || continue
+            _any=1
+            echo "[$_m server :${_p[0]}]" >&2
+            ( BROWSER_MODE="$_m"; cmd_cleanup "$@" ) || _rc=1
+        done
+        (( _any )) || echo "No dev or stealth server running — nothing to clean up" >&2
+        return $_rc
+    fi
+
     # --only <name>: close ONE page of this session, not the whole project.
     # Named --only, not --page: -p/--page is already the global page-selector
     # flag and is consumed before --cleanup ever sees it.

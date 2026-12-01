@@ -93,7 +93,11 @@ SCRIPTS
 
 DIAGNOSTICS
     --tabs                    List all browser tabs
-    --cleanup --mine          Close only THIS session's pages (end-of-session)
+    --cleanup --mine          Close only THIS session's pages (end-of-session),
+                              on every live dev AND stealth server unless a
+                              mode flag pins one. The server also closes any
+                              tab idle 30 min (DEV_BROWSER_IDLE_TTL_MIN, 0=off;
+                              never in user mode).
     --cleanup --only <name>   Close ONE of this session's pages. Use this, not
                               --mine, in a tool that opened a single tab:
                               --mine takes every page the project owns,

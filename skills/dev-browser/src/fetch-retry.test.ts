@@ -26,11 +26,18 @@ interface TestServer {
   url: string;
   close: () => Promise<void>;
   requestCount: () => number;
+  connectionCount: () => number;
 }
 
 async function startServer(handler: Handler): Promise<TestServer> {
   let requestNumber = 0;
+  let connections = 0;
   const server: Server = createServer((req, res): void => { handler(req, res, ++requestNumber); });
+  // A hung attempt is counted by TCP connection, not by parsed request: each is
+  // aborted after ATTEMPT_MS, and on a loaded machine the abort can land before
+  // the server has parsed the request, so a request count saw 2 of 3 (flaky
+  // 2/5 runs on 2026-12-02). Every aborted fetch opens a fresh connection.
+  server.on("connection", (): void => { connections++; });
   // listen(0) = ephemeral port: tests must not touch the ports real
   // dev-browser/CDP servers may hold (9220-9226, 9290/9291).
   await new Promise<void>((resolve): void => { server.listen(0, "127.0.0.1", resolve); });
@@ -38,6 +45,7 @@ async function startServer(handler: Handler): Promise<TestServer> {
   return {
     url: `http://127.0.0.1:${port}`,
     requestCount: (): number => requestNumber,
+    connectionCount: (): number => connections,
     close: (): Promise<void> => new Promise<void>((resolve): void => {
       // Hanging handlers keep their sockets open — close() alone would wait
       // for them forever, re-creating the hang inside the test teardown.
@@ -58,7 +66,7 @@ describe("fetchWithRetry", () => {
     );
     const elapsed = Date.now() - started;
     assert.ok(elapsed < LAX_BOUND_MS, `expected < ${LAX_BOUND_MS}ms, took ${elapsed}ms`);
-    assert.equal(srv.requestCount(), RETRIES);
+    assert.equal(srv.connectionCount(), RETRIES);
   });
 
   test("resolves when an early attempt hangs but a later one answers 200", async (t) => {
@@ -74,7 +82,9 @@ describe("fetchWithRetry", () => {
     const elapsed = Date.now() - started;
     assert.equal(data.webSocketDebuggerUrl, "ws://x/devtools/browser/abc");
     assert.ok(elapsed < LAX_BOUND_MS, `expected < ${LAX_BOUND_MS}ms, took ${elapsed}ms`);
-    assert.equal(srv.requestCount(), 2);
+    // At least one retry past the hung first attempt. Not exactly 2: on a loaded
+    // machine the answering attempt can itself overrun ATTEMPT_MS and retry once more.
+    assert.ok(srv.requestCount() >= 2, `expected >= 2 requests, got ${srv.requestCount()}`);
   });
 
   test("rejects within bound when headers arrive but the body stalls", async (t) => {

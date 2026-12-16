@@ -960,14 +960,23 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   // Express server for page management
   const app: Express = express();
 
-  // Server-level idleness means no registered pages AND no HTTP API activity.
-  // Count requests before express.json so even malformed/short-lived API calls
-  // are activity, and count in-flight requests separately so the idle shutdown
-  // can never fire underneath a request that is still being handled.
-  let lastHttpRequestAt = Date.now();
+  // Server-level idleness means no registered pages AND no real browser use.
+  // This is deliberately an allowlist, not "any HTTP byte": SessionEnd cleanup,
+  // --status/--tabs, health probes, registry listings and exact page DELETEs are
+  // housekeeping; counting them keeps an otherwise unused server alive forever.
+  // Real use is creating/reusing a page (POST /pages) or driving a named page
+  // (/pages/:name/...). Exact DELETE /pages/:name is cleanup and does not count.
+  // In-flight requests of ANY kind still veto exit so shutdown cannot fire
+  // underneath a request that is still being handled.
+  function countsAsServerActivity(method: string, path: string): boolean {
+    if (method === "POST" && /^\/pages\/?$/.test(path)) return true;
+    return /^\/pages\/[^/]+\//.test(path);
+  }
+
+  let lastRealUseAt = Date.now();
   let activeRequests = 0;
-  app.use((_req: Request, res: Response, next: NextFunction): void => {
-    lastHttpRequestAt = Date.now();
+  app.use((req: Request, res: Response, next: NextFunction): void => {
+    if (countsAsServerActivity(req.method, req.path)) lastRealUseAt = Date.now();
     activeRequests += 1;
     let finished = false;
     const finish = (): void => {
@@ -2240,20 +2249,21 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   };
 
   // Server-level idle shutdown. Registered pages veto it outright (a page is
-  // live session state); HTTP activity restarts the clock; activeRequests is a
-  // hard in-flight veto. The page TTL reaper still runs first for forgotten
-  // tabs, so the common leftover-tab shape exits after TTL + this timeout.
+  // live session state); real use restarts the clock; activeRequests is a hard
+  // in-flight veto for every endpoint, including housekeeping. The page TTL
+  // reaper still runs first for forgotten tabs, so the common leftover-tab
+  // shape exits after TTL + this timeout.
   let serverIdleCheckRunning = false;
   const checkServerIdle = async (): Promise<void> => {
     if (serverIdleMs <= 0 || cleaningUp || serverIdleCheckRunning) return;
     if (registry.size > 0 || activeRequests > 0) return;
-    const idleForMs = Date.now() - lastHttpRequestAt;
+    const idleForMs = Date.now() - lastRealUseAt;
     if (idleForMs < serverIdleMs) return;
     serverIdleCheckRunning = true;
     try {
       if (registry.size > 0 || activeRequests > 0) return;
       console.log(
-        `[idle-exit] no registered pages and no HTTP API requests for ` +
+        `[idle-exit] no registered pages and no real browser use for ` +
         `${String(Math.round(idleForMs / MS_PER_SEC))}s (limit ${String(Math.round(serverIdleMs / MS_PER_SEC))}s); shutting down`,
       );
       await cleanup();

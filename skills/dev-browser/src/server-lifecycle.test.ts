@@ -174,6 +174,60 @@ describe("server lifecycle (real server.sh child processes)", () => {
     }
   });
 
+  test("housekeeping traffic does not reset the server idle clock", async () => {
+    const started = await startThrowawayServer(IDLE_MIN);
+    try {
+      const trafficStartedAt = Date.now();
+      const stopTrafficAt = trafficStartedAt + 5600;
+      while (Date.now() < stopTrafficAt && started.child.exitCode === null && started.child.signalCode === null) {
+        // SessionEnd cleanup and status/diagnostic commands generate exactly
+        // this shape of traffic: health probes, registry listing, server info,
+        // and page-close calls. None of it is a user driving a browser page.
+        await Promise.allSettled([
+          fetch(`http://127.0.0.1:${started.httpPort}/health`),
+          fetch(`http://127.0.0.1:${started.httpPort}/`),
+          fetch(`http://127.0.0.1:${started.httpPort}/pages`),
+          fetch(`http://127.0.0.1:${started.httpPort}/pages/not-registered`, { method: "DELETE" }),
+        ]);
+        await sleep(550);
+      }
+
+      const exit = await waitForExit(started.child, 2500);
+      assert.notStrictEqual(
+        exit,
+        null,
+        `housekeeping traffic kept the server alive past its idle deadline\n${started.output()}`,
+      );
+      assert.match(started.output(), /\[idle-exit\]/);
+    } finally {
+      await cleanupThrowawayServer(started);
+    }
+  });
+
+  test("a page-action request resets the server idle clock", async () => {
+    const started = await startThrowawayServer(IDLE_MIN);
+    try {
+      const healthyAt = Date.now();
+      await sleep(1600); // still inside the 3s idle window measured from startup
+      const r = await fetch(`http://127.0.0.1:${started.httpPort}/pages/action-probe/url`);
+      assert.strictEqual(r.status, 404, "the probe needs no registered page; the route shape is what marks real use");
+
+      await sleep(1900); // now past the original startup-centered idle deadline
+      assert.strictEqual(
+        started.child.exitCode,
+        null,
+        `server exited on the pre-action idle clock; /pages/:name/... did not reset it\n${started.output()}`,
+      );
+      assert.ok(Date.now() - healthyAt >= 3400, "test timing must pass the original idle deadline before asserting survival");
+
+      const exit = await waitForExit(started.child, 4500);
+      assert.notStrictEqual(exit, null, `server did not exit after the action-centered idle timeout\n${started.output()}`);
+      assert.match(started.output(), /\[idle-exit\]/);
+    } finally {
+      await cleanupThrowawayServer(started);
+    }
+  });
+
   test("SIGTERM to the server pid leaves no Chrome process for its profile", async () => {
     const started = await startThrowawayServer("0");
     try {

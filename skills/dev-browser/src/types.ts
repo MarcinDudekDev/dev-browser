@@ -19,6 +19,11 @@ export interface ServeOptions {
   idleTtlMs?: number;
   /** How often the idle sweep runs (ms). Default: DEV_BROWSER_IDLE_SWEEP_SEC seconds (60). */
   idleSweepIntervalMs?: number;
+  /**
+   * Stop the whole server after this long with no registered pages and no HTTP
+   * API activity (ms). 0 disables. Default: DEV_BROWSER_SERVER_IDLE_MIN minutes (10).
+   */
+  serverIdleMs?: number;
 }
 
 export interface GetPageRequest {

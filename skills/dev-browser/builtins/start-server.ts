@@ -207,21 +207,21 @@ console.log(`\nPress Ctrl+C to stop`);
 // Save initial session info
 saveSessionInfo({ pages: [], startedAt: new Date().toISOString() });
 
-// Periodic page tracking (for crash recovery info)
-const pageTracker = setInterval(async () => {
+// Periodic page tracking (for crash recovery info). This deliberately reads
+// the in-process registry instead of polling /pages: an HTTP self-poll would
+// count as API activity and pin the server-level idle shutdown open forever.
+// unref() means crash bookkeeping can never keep an otherwise-finished server alive.
+const pageTracker = setInterval(() => {
   try {
-    const res = await fetch(`http://localhost:${httpPort}/pages`);
-    if (res.ok) {
-      const data = await res.json() as { pages: string[] };
-      saveSessionInfo({
-        pages: data.pages,
-        startedAt: new Date().toISOString(),
-      });
-    }
+    saveSessionInfo({
+      pages: server.pageNames(),
+      startedAt: new Date().toISOString(),
+    });
   } catch {
     // Server might be shutting down
   }
 }, 30000); // Every 30 seconds
+pageTracker.unref();
 
 // Handle crash - save lost pages info
 const handleCrash = (reason: string) => {

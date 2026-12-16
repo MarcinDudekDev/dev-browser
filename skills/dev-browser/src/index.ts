@@ -23,6 +23,7 @@ export type { ServeOptions, GetPageResponse, ListPagesResponse, ServerInfoRespon
 export interface DevBrowserServer {
   wsEndpoint: string;
   port: number;
+  pageNames: () => string[];
   stop: () => Promise<void>;
 }
 
@@ -59,6 +60,11 @@ const TIMEOUTS = {
 // SessionEnd hook that would. See sweepIdlePages().
 const DEFAULT_IDLE_TTL_MIN = 30;
 const DEFAULT_IDLE_SWEEP_SEC = 60;
+// Server-level idle shutdown (msg#12554, 2026-12-16): an unused automation
+// browser is a macOS GUI app whose native Quit is held open by Chromium's
+// remote-debugging keepalive, so it must not sit around until reboot.
+const DEFAULT_SERVER_IDLE_MIN = 10;
+const SERVER_IDLE_CHECK_MS = 1000;
 const MS_PER_SEC = 1000;
 const MS_PER_MIN = 60 * MS_PER_SEC;
 
@@ -174,14 +180,18 @@ async function restoreFocus(appName: string | undefined): Promise<void> {
   }
 }
 
-// Helper to add timeout to promises
+// Helper to add timeout to promises. The timer is cleared when the wrapped
+// promise settles first — otherwise every fast operation leaves a live timer
+// behind, and a server that has fully cleaned up still cannot exit until the
+// slowest timeout (page.close is 10s) happens to expire.
 function withTimeout<T>(promise: Promise<T>, milliseconds: number, message: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<never>((_: unknown, reject: (reason: Error) => void): void => {
-      setTimeout((): void => { reject(new Error(`Timeout: ${message}`)); }, milliseconds);
-    }),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_: unknown, reject: (reason: Error) => void): void => {
+    timer = setTimeout((): void => { reject(new Error(`Timeout: ${message}`)); }, milliseconds);
+  });
+  return Promise.race([promise, timeoutPromise]).finally((): void => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 /**
@@ -285,6 +295,8 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   const idleTtlMs = options.idleTtlMs ?? envNumber("DEV_BROWSER_IDLE_TTL_MIN", DEFAULT_IDLE_TTL_MIN) * MS_PER_MIN;
   const idleSweepIntervalMs = options.idleSweepIntervalMs
     ?? envNumber("DEV_BROWSER_IDLE_SWEEP_SEC", DEFAULT_IDLE_SWEEP_SEC) * MS_PER_SEC;
+  const serverIdleMs = options.serverIdleMs
+    ?? envNumber("DEV_BROWSER_SERVER_IDLE_MIN", DEFAULT_SERVER_IDLE_MIN) * MS_PER_MIN;
 
   console.log(`Browser mode: ${browserMode}`);
 
@@ -451,13 +463,51 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     }
   }
 
+  function quietChildExited(child: ChildProcess): boolean {
+    return child.exitCode !== null || child.signalCode !== null;
+  }
+
+  async function waitForQuietChildExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+    if (quietChildExited(child)) return true;
+    await new Promise<void>((resolve): void => {
+      const timer = setTimeout((): void => { resolve(); }, timeoutMs);
+      child.once("exit", (): void => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    return quietChildExited(child);
+  }
+
   // Stops the quietly launched Chromium — connectOverCDP's close() only disconnects.
+  // Browser.close is the clean path, but shutdown must not merely fire-and-forget:
+  // the server process can exit immediately after cleanup, so a browser that ignored
+  // the close used to be left behind as the macOS-reboot-blocking orphan. Wait for
+  // the child, then escalate TERM → KILL on the exact pid this server spawned.
   async function closeQuietBrowser(): Promise<void> {
+    const child = quietChild;
     try {
-      const session = await quietBrowser!.newBrowserCDPSession();
-      await session.send("Browser.close");
-    } catch { void 0; /* cleanup: browser already gone */ }
-    quietChild?.kill();
+      if (quietBrowser) {
+        await withTimeout((async (): Promise<void> => {
+          const session = await quietBrowser!.newBrowserCDPSession();
+          await session.send("Browser.close");
+        })(), TIMEOUTS.SETTLE, "Browser.close timed out during shutdown");
+      }
+    } catch { void 0; /* cleanup: browser already gone or unresponsive — signal the child below */ }
+    if (child && !quietChildExited(child)) {
+      if (!(await waitForQuietChildExit(child, 1500))) {
+        try { child.kill("SIGTERM"); } catch { void 0; /* child already gone */ }
+        if (!(await waitForQuietChildExit(child, 1500))) {
+          try { child.kill("SIGKILL"); } catch { void 0; /* child already gone */ }
+          await waitForQuietChildExit(child, 1000);
+        }
+      }
+    }
+    // Browser.close asks Chromium to exit; it does not close Playwright's local
+    // CDP websocket. On a server that had pages attached, that websocket handle
+    // can keep node alive after Chromium is gone — so the idle cleanup ran but
+    // the process never exited. close() on a CDP attach only disconnects locally.
+    try { await quietBrowser?.close(); } catch { void 0; /* cleanup: local connection may already be closed */ }
   }
 
   // Reusable launcher for dev/stealth modes — called on startup and after browser crash
@@ -909,6 +959,26 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
 
   // Express server for page management
   const app: Express = express();
+
+  // Server-level idleness means no registered pages AND no HTTP API activity.
+  // Count requests before express.json so even malformed/short-lived API calls
+  // are activity, and count in-flight requests separately so the idle shutdown
+  // can never fire underneath a request that is still being handled.
+  let lastHttpRequestAt = Date.now();
+  let activeRequests = 0;
+  app.use((_req: Request, res: Response, next: NextFunction): void => {
+    lastHttpRequestAt = Date.now();
+    activeRequests += 1;
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      activeRequests -= 1;
+    };
+    res.once("finish", finish);
+    res.once("close", finish);
+    next();
+  });
   app.use(express.json());
 
   // Any request under /pages/:name counts as activity on that page.
@@ -2122,14 +2192,20 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
 
   // Track if cleanup has been called to avoid double cleanup
   let cleaningUp = false;
+  let serverIdleTimer: ReturnType<typeof setInterval> | null = null;
 
   // Cleanup function
   const cleanup = async (): Promise<void> => {
     if (cleaningUp) return;
     cleaningUp = true;
     if (idleSweepTimer) clearInterval(idleSweepTimer);
+    if (serverIdleTimer) clearInterval(serverIdleTimer);
 
     console.log("\nShutting down...");
+
+    // Stop accepting new API requests first. Without this a request landing in
+    // the middle of shutdown could slip between the idle check and socket teardown.
+    server.close();
 
     // Close all active HTTP connections
     for (const socket of connections) {
@@ -2160,9 +2236,38 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       }
     }
 
-    server.close();
     console.log("Server stopped.");
   };
+
+  // Server-level idle shutdown. Registered pages veto it outright (a page is
+  // live session state); HTTP activity restarts the clock; activeRequests is a
+  // hard in-flight veto. The page TTL reaper still runs first for forgotten
+  // tabs, so the common leftover-tab shape exits after TTL + this timeout.
+  let serverIdleCheckRunning = false;
+  const checkServerIdle = async (): Promise<void> => {
+    if (serverIdleMs <= 0 || cleaningUp || serverIdleCheckRunning) return;
+    if (registry.size > 0 || activeRequests > 0) return;
+    const idleForMs = Date.now() - lastHttpRequestAt;
+    if (idleForMs < serverIdleMs) return;
+    serverIdleCheckRunning = true;
+    try {
+      if (registry.size > 0 || activeRequests > 0) return;
+      console.log(
+        `[idle-exit] no registered pages and no HTTP API requests for ` +
+        `${String(Math.round(idleForMs / MS_PER_SEC))}s (limit ${String(Math.round(serverIdleMs / MS_PER_SEC))}s); shutting down`,
+      );
+      await cleanup();
+    } finally {
+      serverIdleCheckRunning = false;
+    }
+  };
+
+  if (serverIdleMs > 0) {
+    serverIdleTimer = setInterval((): void => {
+      void checkServerIdle().catch((err: unknown): void => { console.warn(`[idle-exit] check failed: ${String(err)}`); });
+    }, SERVER_IDLE_CHECK_MS);
+    serverIdleTimer.unref();
+  }
 
   // Synchronous cleanup for forced exits
   const syncCleanup = (): void => {
@@ -2225,6 +2330,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   return {
     wsEndpoint,
     port,
+    pageNames: (): string[] => Array.from(registry.keys()),
     async stop(): Promise<void> {
       removeHandlers();
       await cleanup();

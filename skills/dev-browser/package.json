@@ -7,7 +7,7 @@
   },
   "scripts": {
     "start-server": "./server.sh",
-    "dev": "npx tsx --watch src/index.ts",
+    "dev": "tsx --watch src/index.ts",
     "test": "node --import tsx --test 'src/**/*.test.ts'",
     "test:watch": "node --import tsx --test --watch 'src/**/*.test.ts'"
   },

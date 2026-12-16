@@ -28,15 +28,18 @@ while [[ "$#" -gt 0 ]]; do
     shift
 done
 
-# Only run install if node_modules is missing. Dependencies stay on npm:
-# package-lock.json is the tracked lockfile regardless of script/server runtime.
+# Ensure node/homebrew is in PATH when launched via nohup (which strips PATH).
+# This must precede dependency installation: bun itself commonly lives in
+# /opt/homebrew/bin, so an install triggered by a nohup launch otherwise fails
+# before the fallback runtime is even reached.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+# Only run install if node_modules is missing. bun.lock is the only tracked
+# lockfile regardless of script/server runtime.
 if [[ ! -d node_modules ]]; then
     echo "Installing dependencies..."
-    npm install
+    bun install --frozen-lockfile
 fi
-
-# Ensure node/homebrew is in PATH when launched via nohup (which strips PATH)
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 echo "Starting dev-browser server..."
 export HEADLESS=$HEADLESS
@@ -62,5 +65,6 @@ if [[ -n "$SERVER_BUN" ]]; then
 elif [[ -x ./node_modules/.bin/tsx ]]; then
     exec ./node_modules/.bin/tsx builtins/start-server.ts
 else
-    exec npx tsx builtins/start-server.ts
+    echo "tsx fallback missing; run bun install --frozen-lockfile" >&2
+    exit 1
 fi

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S npx tsx
+#!/usr/bin/env -S bun run --
 
 import { readFileSync } from "fs";
 import { parse as parseYaml } from "yaml";
@@ -226,8 +226,7 @@ class ScenarioExecutor {
           });
 
           // Handle error based on onError setting
-          const onError =
-            (step as BaseStep).onError || this.scenario.onError || "stop";
+          const onError = (step as BaseStep).onError || this.scenario.onError || "stop";
 
           if (onError === "stop") {
             this.shouldStop = true;
@@ -602,9 +601,7 @@ class ScenarioExecutor {
       } else if ("text" in assertion) {
         const text = await this.page.locator(assertion.text.selector).textContent();
         if (assertion.text.contains && !text?.includes(assertion.text.contains)) {
-          throw new Error(
-            `Text does not contain "${assertion.text.contains}": "${text}"`
-          );
+          throw new Error(`Text does not contain "${assertion.text.contains}": "${text}"`);
         }
         if (assertion.text.equals && text !== assertion.text.equals) {
           throw new Error(`Text mismatch: expected "${assertion.text.equals}", got "${text}"`);
@@ -612,9 +609,7 @@ class ScenarioExecutor {
       } else if ("count" in assertion) {
         const count = await this.page.locator(assertion.count.selector).count();
         if (assertion.count.equals !== undefined && count !== assertion.count.equals) {
-          throw new Error(
-            `Count mismatch: expected ${assertion.count.equals}, got ${count}`
-          );
+          throw new Error(`Count mismatch: expected ${assertion.count.equals}, got ${count}`);
         }
         if (assertion.count.min !== undefined && count < assertion.count.min) {
           throw new Error(`Count too low: expected min ${assertion.count.min}, got ${count}`);

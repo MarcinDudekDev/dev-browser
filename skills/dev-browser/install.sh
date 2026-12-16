@@ -17,7 +17,7 @@ echo "✓ Created ~/.claude/skills/dev-browser/SKILL.md"
 # Install dependencies
 echo ""
 echo "Installing dependencies..."
-cd "$SKILL_DIR" && npm install --silent
+cd "$SKILL_DIR" && bun install --frozen-lockfile --silent
 
 echo ""
 echo "Installation complete!"

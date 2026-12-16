@@ -164,8 +164,8 @@ VISUAL_DIFF="${VISUAL_DIFF:-$DEV_BROWSER_HOME/visual-diff}"
 #          the same minimum-version probe and falls back to tsx.
 #   bun  — scenario-runner.ts through cmd_scenario (since 2026-12-16); it is
 #          a file script and takes the same version-gated fallback.
-#   node — npm test and CI. Tests do not go through run_ts(); do not add
-#          setup-bun as unused theater.
+#   node — the test runner invoked by bun run test, plus CI. Tests do not go
+#          through run_ts(); do not add setup-bun as unused theater.
 #
 # Always `bun run -- <file>`, never `bun x`. `bun x tsx` only launches the
 # tsx binary, which then spawns node.

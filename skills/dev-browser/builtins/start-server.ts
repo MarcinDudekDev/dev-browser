@@ -1,12 +1,20 @@
 import { serve } from "@/index.js";
 import { freeCdpPort } from "@/chrome-profile.js";
 import { execSync } from "child_process";
-import { mkdirSync, existsSync, readdirSync, appendFileSync, writeFileSync, readFileSync } from "fs";
+import {
+  mkdirSync,
+  existsSync,
+  readdirSync,
+  appendFileSync,
+  writeFileSync,
+  readFileSync,
+} from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const devBrowserHome = process.env.DEV_BROWSER_HOME || join(process.env.HOME || "/tmp", ".dev-browser");
+const devBrowserHome =
+  process.env.DEV_BROWSER_HOME || join(process.env.HOME || "/tmp", ".dev-browser");
 const tmpDir = join(devBrowserHome, "tmp");
 const browserModeForProfile = process.env.BROWSER_MODE || "dev";
 const profileDir = join(devBrowserHome, "profiles", browserModeForProfile);
@@ -62,15 +70,9 @@ mkdirSync(profileDir, { recursive: true });
 console.log("Checking Playwright browser installation...");
 
 function findPackageManager(): { name: string; command: string } | null {
-  // npm first: package-lock.json is the tracked lockfile and npm installs the
-  // dependencies even though TypeScript execution may use Bun. Bun was first
-  // here, so on any machine that happens to have bun installed the browser
-  // install silently went through bunx instead — the opposite of the npm rule.
-  const managers = [
-    { name: "npm", command: "npx playwright install chromium" },
-    { name: "pnpm", command: "pnpm exec playwright install chromium" },
-    { name: "bun", command: "bunx playwright install chromium" },
-  ];
+  // bun.lock is the only tracked lockfile. Browser installation is an explicit
+  // Playwright CLI invocation, not a dependency lifecycle script.
+  const managers = [{ name: "bun", command: "bunx playwright install chromium" }];
 
   for (const manager of managers) {
     try {
@@ -111,7 +113,7 @@ try {
 
     const pm = findPackageManager();
     if (!pm) {
-      throw new Error("No package manager found (tried bun, pnpm, npm)");
+      throw new Error("bun not found; install Bun 1.4.0+ or install Playwright Chromium manually");
     }
 
     console.log(`Using ${pm.name} to install Playwright...`);
@@ -122,7 +124,7 @@ try {
   }
 } catch (error) {
   console.error("Failed to install Playwright browsers:", error);
-  console.log("You may need to run: npx playwright install chromium");
+  console.log("You may need to run: bunx playwright install chromium");
 }
 
 // Get port config early for startup checks

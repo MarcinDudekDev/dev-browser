@@ -4,31 +4,31 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build and Development Commands
 
-Use npm for dependency installation, the lockfile, tests, and CI; do not use `bun install`. TypeScript execution is intentionally mixed: `run_ts()` file scripts, `scenario-runner.ts`, and `server.sh` use Bun 1.4.0+ when present with the version-gated tsx fallback in `lib/bun-gate.sh`; stdin/heredoc scripts and `npm test` stay on Node/tsx. `DEV_BROWSER_FORCE_TSX=1` is the escape hatch. Never use `bun x tsx` — it launches tsx, which then spawns Node anyway.
+Use Bun for dependency installation, the lockfile, package scripts, and CI; do not use npm or package-lock.json. TypeScript execution is intentionally mixed: `run_ts()` file scripts, `scenario-runner.ts`, and `server.sh` use Bun 1.4.0+ when present with the version-gated tsx fallback in `lib/bun-gate.sh`; stdin/heredoc scripts and the test runner stay on Node/tsx. `DEV_BROWSER_FORCE_TSX=1` is the escape hatch. Never use `bun x tsx` — it launches tsx, which then spawns Node anyway.
 
 ```bash
 # Install dependencies (from skills/dev-browser/ directory)
-cd skills/dev-browser && npm install
+cd skills/dev-browser && bun install --frozen-lockfile
 
 # Start the dev-browser server
-cd skills/dev-browser && npm run start-server
+cd skills/dev-browser && bun run start-server
 
 # Run dev mode with watch
-cd skills/dev-browser && npm run dev
+cd skills/dev-browser && bun run dev
 
 # Run tests (uses vitest)
-cd skills/dev-browser && npm test
+cd skills/dev-browser && bun run test
 
 # Run TypeScript check
-cd skills/dev-browser && npx tsc --noEmit
+cd skills/dev-browser && bunx tsc --noEmit
 ```
 
 ## Important: Before Completing Code Changes
 
 **Always run these checks before considering a task complete:**
 
-1. **TypeScript check**: `npx tsc --noEmit` - Ensure no type errors
-2. **Tests**: `npm test` - Ensure all tests pass
+1. **TypeScript check**: `bunx tsc --noEmit` - Ensure no type errors
+2. **Tests**: `bun run test` - Ensure all tests pass
 
 Common TypeScript issues in this codebase:
 
@@ -101,6 +101,6 @@ await client.disconnect(); // Disconnects CDP but page stays alive on server
 
 ## Runtime Guidelines
 
-- Use the local `./node_modules/.bin/tsx` when a TypeScript file must run under tsx; `npx tsx` adds avoidable startup cost
+- Use the local `./node_modules/.bin/tsx` when a TypeScript file must run under tsx; package-runner shims add avoidable startup cost
 - Use `dotenv` or similar if you need to load `.env` files
 - Use `node:fs` for file system operations

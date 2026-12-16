@@ -25,14 +25,21 @@ const BASE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /** Run a snippet with lib/common.sh sourced, under a controlled PATH. */
 function sh(snippet: string, opts: { path?: string; env?: Record<string, string> } = {}): string {
-  return execFileSync("bash", ["-c", `set -e; DEV_BROWSER_DIR="${SKILL_DIR}"; source "${COMMON}" >/dev/null 2>&1; ${snippet}`], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      ...(opts.path !== undefined ? { PATH: opts.path } : {}),
-      ...(opts.env ?? {}),
-    },
-  }).trim();
+  return execFileSync(
+    "bash",
+    [
+      "-c",
+      `set -e; DEV_BROWSER_DIR="${SKILL_DIR}"; source "${COMMON}" >/dev/null 2>&1; ${snippet}`,
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ...(opts.path !== undefined ? { PATH: opts.path } : {}),
+        ...(opts.env ?? {}),
+      },
+    }
+  ).trim();
 }
 
 /** A directory containing a fake `bun` that reports `version` and logs if run. */
@@ -42,7 +49,7 @@ function fakeBun(version: string) {
   const bin = join(dir, "bun");
   writeFileSync(
     bin,
-    `#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo "${version}"; exit 0; fi\necho "$@" >> "${marker}"\nexit 0\n`,
+    `#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo "${version}"; exit 0; fi\necho "$@" >> "${marker}"\nexit 0\n`
   );
   chmodSync(bin, 0o755);
   return { dir, bin, marker };
@@ -50,7 +57,8 @@ function fakeBun(version: string) {
 
 describe("run_ts bun version gate", () => {
   describe("semver comparison", () => {
-    const ge = (a: string, b: string) => sh(`_run_ts_semver_ge "${a}" "${b}" && echo yes || echo no`);
+    const ge = (a: string, b: string) =>
+      sh(`_run_ts_semver_ge "${a}" "${b}" && echo yes || echo no`);
 
     test("equal version is accepted", () => assert.strictEqual(ge("1.4.0", "1.4.0"), "yes"));
     test("1.3.5 is rejected — it hangs on connectOverCDP", () =>
@@ -80,7 +88,12 @@ describe("run_ts bun version gate", () => {
       const f = fakeBun("1.3.5");
       try {
         // Must resolve to tsx despite `command -v bun` succeeding.
-        assert.strictEqual(sh(`_run_ts_find_bun && echo USING_BUN || echo USING_TSX`, { path: `${f.dir}:${BASE_PATH}` }), "USING_TSX");
+        assert.strictEqual(
+          sh(`_run_ts_find_bun && echo USING_BUN || echo USING_TSX`, {
+            path: `${f.dir}:${BASE_PATH}`,
+          }),
+          "USING_TSX"
+        );
       } finally {
         rmSync(f.dir, { recursive: true, force: true });
       }
@@ -89,7 +102,12 @@ describe("run_ts bun version gate", () => {
     test("a new-enough bun on PATH is selected", () => {
       const f = fakeBun("1.4.0");
       try {
-        assert.strictEqual(sh(`_run_ts_find_bun >/dev/null && echo USING_BUN || echo USING_TSX`, { path: `${f.dir}:${BASE_PATH}` }), "USING_BUN");
+        assert.strictEqual(
+          sh(`_run_ts_find_bun >/dev/null && echo USING_BUN || echo USING_TSX`, {
+            path: `${f.dir}:${BASE_PATH}`,
+          }),
+          "USING_BUN"
+        );
       } finally {
         rmSync(f.dir, { recursive: true, force: true });
       }
@@ -98,7 +116,12 @@ describe("run_ts bun version gate", () => {
     test("no bun at all falls back instead of crashing", () => {
       const empty = mkdtempSync(join(tmpdir(), "nobun-"));
       try {
-        assert.strictEqual(sh(`_run_ts_find_bun && echo USING_BUN || echo USING_TSX`, { path: `${empty}:${BASE_PATH}` }), "USING_TSX");
+        assert.strictEqual(
+          sh(`_run_ts_find_bun && echo USING_BUN || echo USING_TSX`, {
+            path: `${empty}:${BASE_PATH}`,
+          }),
+          "USING_TSX"
+        );
       } finally {
         rmSync(empty, { recursive: true, force: true });
       }
@@ -108,8 +131,11 @@ describe("run_ts bun version gate", () => {
       const f = fakeBun("1.4.0");
       try {
         assert.strictEqual(
-          sh(`_run_ts_find_bun && echo USING_BUN || echo USING_TSX`, { path: `${f.dir}:${BASE_PATH}`, env: { DEV_BROWSER_FORCE_TSX: "1" } }),
-          "USING_TSX",
+          sh(`_run_ts_find_bun && echo USING_BUN || echo USING_TSX`, {
+            path: `${f.dir}:${BASE_PATH}`,
+            env: { DEV_BROWSER_FORCE_TSX: "1" },
+          }),
+          "USING_TSX"
         );
       } finally {
         rmSync(f.dir, { recursive: true, force: true });
@@ -126,12 +152,19 @@ describe("run_ts bun version gate", () => {
       try {
         execFileSync(
           "bash",
-          ["-c", `DEV_BROWSER_DIR="${SKILL_DIR}"; source "${COMMON}" >/dev/null 2>&1; _run_ts_find_bun >/dev/null 2>&1 || true`],
-          { env: { ...process.env, PATH: opts.path, DEV_BROWSER_HOME: home, ...(opts.env ?? {}) } },
+          [
+            "-c",
+            `DEV_BROWSER_DIR="${SKILL_DIR}"; source "${COMMON}" >/dev/null 2>&1; _run_ts_find_bun >/dev/null 2>&1 || true`,
+          ],
+          { env: { ...process.env, PATH: opts.path, DEV_BROWSER_HOME: home, ...(opts.env ?? {}) } }
         );
-        return execFileSync("bash", ["-c", `grep -o 'run_ts: FALLBACK.*' "${home}/tmp/debug.log" 2>/dev/null | head -1`], {
-          encoding: "utf8",
-        }).trim();
+        return execFileSync(
+          "bash",
+          ["-c", `grep -o 'run_ts: FALLBACK.*' "${home}/tmp/debug.log" 2>/dev/null | head -1`],
+          {
+            encoding: "utf8",
+          }
+        ).trim();
       } finally {
         rmSync(home, { recursive: true, force: true });
       }
@@ -142,7 +175,11 @@ describe("run_ts bun version gate", () => {
       try {
         const line = fallbackLogLine({ path: `${f.dir}:${BASE_PATH}` });
         assert.match(line, /reason=bun-too-old/);
-        assert.match(line, /1\.3\.5/, "the version actually seen must be in the log, not just 'too old'");
+        assert.match(
+          line,
+          /1\.3\.5/,
+          "the version actually seen must be in the log, not just 'too old'"
+        );
         assert.match(line, /1\.4\.0/, "the required minimum must be in the log");
       } finally {
         rmSync(f.dir, { recursive: true, force: true });
@@ -163,7 +200,7 @@ describe("run_ts bun version gate", () => {
       try {
         assert.match(
           fallbackLogLine({ path: `${f.dir}:${BASE_PATH}`, env: { DEV_BROWSER_FORCE_TSX: "1" } }),
-          /reason=forced/,
+          /reason=forced/
         );
       } finally {
         rmSync(f.dir, { recursive: true, force: true });
@@ -178,11 +215,18 @@ describe("run_ts bun version gate", () => {
     const script = join(f.dir, "probe.ts");
     writeFileSync(script, 'console.log("ok");\n');
     try {
-      sh(`cd "${SKILL_DIR}"; run_ts "${script}" >/dev/null 2>&1 || true; [[ -f "${f.marker}" ]] && echo BUN_RAN || echo BUN_NOT_RUN`, {
-        path: `${f.dir}:${process.env.PATH}`,
-      });
+      sh(
+        `cd "${SKILL_DIR}"; run_ts "${script}" >/dev/null 2>&1 || true; [[ -f "${f.marker}" ]] && echo BUN_RAN || echo BUN_NOT_RUN`,
+        {
+          path: `${f.dir}:${process.env.PATH}`,
+        }
+      );
       const verdict = sh(`[[ -f "${f.marker}" ]] && echo BUN_RAN || echo BUN_NOT_RUN`);
-      assert.strictEqual(verdict, "BUN_NOT_RUN", "run_ts executed a bun older than the CDP fix — the version gate is gone");
+      assert.strictEqual(
+        verdict,
+        "BUN_NOT_RUN",
+        "run_ts executed a bun older than the CDP fix — the version gate is gone"
+      );
     } finally {
       rmSync(f.dir, { recursive: true, force: true });
     }
@@ -197,9 +241,9 @@ describe("scenario runner runtime", () => {
     try {
       const out = sh(
         `cd "${SKILL_DIR}"; source "${SKILL_DIR}/lib/scripts.sh"; ` +
-        `start_server(){ return 0; }; ` +
-        `run_ts(){ printf 'RUN_TS'; printf ' <%s>' "$@"; printf '\\n'; }; ` +
-        `cmd_scenario "${scenario}"`,
+          `start_server(){ return 0; }; ` +
+          `run_ts(){ printf 'RUN_TS'; printf ' <%s>' "$@"; printf '\\n'; }; ` +
+          `cmd_scenario "${scenario}"`
       );
       assert.match(out, /RUN_TS <src\/scenario-runner\.ts>/);
       assert.ok(out.includes(`<${scenario}>`), `scenario path missing from run_ts argv: ${out}`);
@@ -224,15 +268,18 @@ describe("server bun gate", () => {
   test("probing bun does not overwrite explicit server ports", () => {
     const out = execFileSync(
       "bash",
-      ["-c", `HTTP_PORT=51111; CDP_PORT=52222; source "${join(SKILL_DIR, "lib", "bun-gate.sh")}"; _run_ts_probe_bun >/dev/null 2>&1 || true; printf '%s %s' "$HTTP_PORT" "$CDP_PORT"`],
-      { encoding: "utf8" },
+      [
+        "-c",
+        `HTTP_PORT=51111; CDP_PORT=52222; source "${join(SKILL_DIR, "lib", "bun-gate.sh")}"; _run_ts_probe_bun >/dev/null 2>&1 || true; printf '%s %s' "$HTTP_PORT" "$CDP_PORT"`,
+      ],
+      { encoding: "utf8" }
     ).trim();
     assert.strictEqual(out, "51111 52222");
   });
 
-  test("dependency installation stays on npm even when bun is present", () => {
+  test("dependency installation uses Bun even when npm is present", () => {
     const serverSh = readFileSync(join(SKILL_DIR, "server.sh"), "utf8");
-    assert.match(serverSh, /npm install/);
-    assert.doesNotMatch(serverSh, /bun install/);
+    assert.match(serverSh, /bun install --frozen-lockfile/);
+    assert.doesNotMatch(serverSh, /npm\s+install/);
   });
 });

@@ -2,28 +2,28 @@
   <img src="assets/header.png" alt="Dev Browser - Browser automation for Claude Code" width="100%">
 </p>
 
-> **Extended fork of [SawyerHood/dev-browser](https://github.com/SawyerHood/dev-browser)** — multi-browser modes, stealth automation, YAML scenarios, 40+ CLI commands, and an optional Bun runtime.
+> **Extended fork of [SawyerHood/dev-browser](https://github.com/SawyerHood/dev-browser)** — multi-browser modes, stealth automation, YAML scenarios, 40+ CLI commands, Bun dependency installs and a Bun-first runtime.
 
 A browser automation plugin for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) that lets Claude control your browser to test and verify your work as you develop. This fork turns a basic browser tool into a full automation platform.
 
 ## Why This Fork?
 
-| Feature | Upstream | This Fork |
-|---------|----------|-----------|
-| CLI commands | ~5 (natural language) | **40+ dedicated commands** |
-| Browser modes | 1 (dev) | **3 (dev, stealth, user)** |
-| Anti-fingerprint | No | **Stealth mode** — bypasses bot detection |
-| Scenarios | No | **YAML declarative automation** |
-| Pattern library | No | **login, fillAndSubmit, modal, responsive** |
-| Tab management | No | **--tabs, --cleanup, per-project isolation** |
-| Crash recovery | No | **Auto-retry on browser crash** |
-| Design comparison | No | **--watch-design with live scoring** |
-| CSS/element inspector | No | **--styles, --element, --annotate** |
-| Script auto-injection | No | **client + page auto-injected** — zero boilerplate |
-| WordPress helpers | No | **--wplogin, auto-detect wp-test domains** |
-| Configurable paths | Hardcoded | **DEV_BROWSER_HOME env var** |
-| Script runtime | Node/tsx | **Optional [Bun 1.4.0+](#script-runtime)** — 130–410ms faster on commands that start an interpreter; falls back to tsx by version |
-| Architecture | Monolith | **Lazy-loaded lib/ modules** |
+| Feature               | Upstream              | This Fork                                                                                                                       |
+| --------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| CLI commands          | ~5 (natural language) | **40+ dedicated commands**                                                                                                      |
+| Browser modes         | 1 (dev)               | **3 (dev, stealth, user)**                                                                                                      |
+| Anti-fingerprint      | No                    | **Stealth mode** — bypasses bot detection                                                                                       |
+| Scenarios             | No                    | **YAML declarative automation**                                                                                                 |
+| Pattern library       | No                    | **login, fillAndSubmit, modal, responsive**                                                                                     |
+| Tab management        | No                    | **--tabs, --cleanup, per-project isolation**                                                                                    |
+| Crash recovery        | No                    | **Auto-retry on browser crash**                                                                                                 |
+| Design comparison     | No                    | **--watch-design with live scoring**                                                                                            |
+| CSS/element inspector | No                    | **--styles, --element, --annotate**                                                                                             |
+| Script auto-injection | No                    | **client + page auto-injected** — zero boilerplate                                                                              |
+| WordPress helpers     | No                    | **--wplogin, auto-detect wp-test domains**                                                                                      |
+| Configurable paths    | Hardcoded             | **DEV_BROWSER_HOME env var**                                                                                                    |
+| Script runtime        | Node/tsx              | **Bun-first [runtime](#script-runtime)** — 130–410ms faster on commands that start an interpreter; falls back to tsx by version |
+| Architecture          | Monolith              | **Lazy-loaded lib/ modules**                                                                                                    |
 
 ## Quick Start
 
@@ -42,11 +42,11 @@ dev-browser.sh --scenario wp-login
 
 Three independent browser servers, each with its own profile and port:
 
-| Mode | Flag | Port | Use Case |
-|------|------|------|----------|
-| **dev** | `--dev` (default) | 9222 | Normal testing and development |
-| **stealth** | `--stealth` | 9224 | Anti-fingerprint — bypasses CAPTCHAs and bot detection |
-| **user** | `--user` | 9226 | Your real browser session with existing cookies/logins |
+| Mode        | Flag              | Port | Use Case                                               |
+| ----------- | ----------------- | ---- | ------------------------------------------------------ |
+| **dev**     | `--dev` (default) | 9222 | Normal testing and development                         |
+| **stealth** | `--stealth`       | 9224 | Anti-fingerprint — bypasses CAPTCHAs and bot detection |
+| **user**    | `--user`          | 9226 | Your real browser session with existing cookies/logins |
 
 ```bash
 dev-browser.sh --server              # Start dev server
@@ -123,12 +123,12 @@ dev-browser.sh --wplogin https://site.local/wp-admin/  # Auto-login (admin/admin
 
 ### Global Flags
 
-| Flag | Description |
-|------|-------------|
-| `--dev` / `--stealth` / `--user` | Select browser mode |
-| `-p PAGE` / `--page PAGE` | Target page name (default: "main") |
-| `--cachebust` | Add cache-busting query param |
-| `-q` / `--quiet-console` | Suppress console error output |
+| Flag                             | Description                        |
+| -------------------------------- | ---------------------------------- |
+| `--dev` / `--stealth` / `--user` | Select browser mode                |
+| `-p PAGE` / `--page PAGE`        | Target page name (default: "main") |
+| `--cachebust`                    | Add cache-busting query param      |
+| `-q` / `--quiet-console`         | Suppress console error output      |
 
 ## YAML Scenarios
 
@@ -164,22 +164,23 @@ Reusable high-level helpers for common automation flows:
 ```typescript
 // WordPress/form login
 await login(page, {
-  url: 'https://site.com/wp-login.php',
-  user: 'admin', pass: 'password'
+  url: "https://site.com/wp-login.php",
+  user: "admin",
+  pass: "password",
 });
 
 // Fill + submit (works cross-frame for Stripe/PayPal)
 await fillAndSubmit(page, {
-  fields: { 'email': 'user@test.com', 'message': 'Hello' },
+  fields: { email: "user@test.com", message: "Hello" },
   submit: 'button[type="submit"]',
-  waitFor: '.success-message'
+  waitFor: ".success-message",
 });
 
 // Modal interaction
-await modal(page, { open: '.open-settings', action: '.save-button' });
+await modal(page, { open: ".open-settings", action: ".save-button" });
 
 // Multi-viewport responsive screenshots
-await responsive(page, { url: 'https://site.com', screenshots: '/tmp/responsive' });
+await responsive(page, { url: "https://site.com", screenshots: "/tmp/responsive" });
 ```
 
 **Full API reference:** [`PATTERNS.md`](skills/dev-browser/PATTERNS.md)
@@ -188,14 +189,14 @@ await responsive(page, { url: 'https://site.com', screenshots: '/tmp/responsive'
 
 Auto-imported in every script — no boilerplate needed:
 
-| Function | Use When |
-|----------|----------|
-| `waitForPageLoad(page)` | After `goto()` — waits for document + network idle |
-| `waitForElement(page, selector)` | Waiting for element to appear (modal, result) |
+| Function                             | Use When                                            |
+| ------------------------------------ | --------------------------------------------------- |
+| `waitForPageLoad(page)`              | After `goto()` — waits for document + network idle  |
+| `waitForElement(page, selector)`     | Waiting for element to appear (modal, result)       |
 | `waitForElementGone(page, selector)` | Waiting for element to disappear (spinner, overlay) |
-| `waitForURL(page, pattern)` | After navigation or form submit |
-| `waitForNetworkIdle(page)` | After AJAX actions |
-| `waitForCondition(page, fn)` | Custom JS condition (animations, app state) |
+| `waitForURL(page, pattern)`          | After navigation or form submit                     |
+| `waitForNetworkIdle(page)`           | After AJAX actions                                  |
+| `waitForCondition(page, fn)`         | Custom JS condition (animations, app state)         |
 
 ## Configuration
 
@@ -215,7 +216,7 @@ mkdir -p $SKILLS_DIR
 git clone https://github.com/MarcinDudekDev/dev-browser /tmp/dev-browser-skill
 cp -r /tmp/dev-browser-skill/skills/dev-browser $SKILLS_DIR/dev-browser
 rm -rf /tmp/dev-browser-skill
-cd $SKILLS_DIR/dev-browser && npm install
+cd $SKILLS_DIR/dev-browser && bun install --frozen-lockfile
 ```
 
 Restart Claude Code after installation.
@@ -234,16 +235,16 @@ rm -rf /tmp/dev-browser-skill
 **Amp only:** Start the server manually before use:
 
 ```bash
-cd ~/.claude/skills/dev-browser && npm install && npm run start-server
+cd ~/.claude/skills/dev-browser && bun install --frozen-lockfile && bun run start-server
 ```
 
 ### Prerequisites
 
 - [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI installed
-- [Node.js](https://nodejs.org) (v18 or later) with npm
-- **Optional:** [Bun](https://bun.sh) 1.4.0 or newer. Not required — without it
-  everything runs on tsx exactly as before. With it, the commands that start a
-  JavaScript interpreter get faster. See [Script runtime](#script-runtime).
+- [Node.js](https://nodejs.org) (v20 or later) for the tsx fallback and test runner
+- [Bun](https://bun.sh) 1.4.0 or newer for dependency installation and the
+  preferred TypeScript runtime. The runtime still falls back to Node/tsx when
+  Bun is unavailable or too old. See [Script runtime](#script-runtime).
 
   ```bash
   brew install bun     # macOS; homebrew-core ships 1.4.0+
@@ -269,30 +270,30 @@ Playwright script.
 The dividing line is **whether a command has a `.sh` companion**, not what kind
 of command it is.
 
-| | Runtime | Why |
-|---|---|---|
-| Commands **with** a `.sh` companion — `goto`, `click`, `fill`, `aria`, `text`, `wait`, `select`, `upload`, `keys`, `jsclick` | Neither | The `.sh` companion is a `curl` call straight to the running server. No JavaScript interpreter starts, so there is nothing to speed up. |
-| Commands **without** one — `chain`, `dismiss-consent`, `dismiss-overlays`, `drag`, `eval`, `extract`, `extract-css`, `fullpage`, `links`, `scroll-to`, `select-react`, `slide`, `snap` | **Bun** (or tsx if unavailable) | These fall through to `run_ts()`. |
-| Scratch `.ts` scripts you write and pass by path | **Bun** (or tsx) | Same path. |
-| stdin / heredoc scripts | tsx | `bun <no file>` opens a REPL. |
-| `server.sh` / `start-server.ts` | **Bun** (or tsx) | `server.sh` uses the same version gate but launches the long-lived server directly, not through `run_ts()`. |
-| `scenario-runner.ts` | **Bun** (or tsx) | `cmd_scenario` delegates to `run_ts()`. |
-| `npm test` and CI | Node | Tests do not go through `run_ts()`. |
+|                                                                                                                                                                                        | Runtime                         | Why                                                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Commands **with** a `.sh` companion — `goto`, `click`, `fill`, `aria`, `text`, `wait`, `select`, `upload`, `keys`, `jsclick`                                                           | Neither                         | The `.sh` companion is a `curl` call straight to the running server. No JavaScript interpreter starts, so there is nothing to speed up. |
+| Commands **without** one — `chain`, `dismiss-consent`, `dismiss-overlays`, `drag`, `eval`, `extract`, `extract-css`, `fullpage`, `links`, `scroll-to`, `select-react`, `slide`, `snap` | **Bun** (or tsx if unavailable) | These fall through to `run_ts()`.                                                                                                       |
+| Scratch `.ts` scripts you write and pass by path                                                                                                                                       | **Bun** (or tsx)                | Same path.                                                                                                                              |
+| stdin / heredoc scripts                                                                                                                                                                | tsx                             | `bun <no file>` opens a REPL.                                                                                                           |
+| `server.sh` / `start-server.ts`                                                                                                                                                        | **Bun** (or tsx)                | `server.sh` uses the same version gate but launches the long-lived server directly, not through `run_ts()`.                             |
+| `scenario-runner.ts`                                                                                                                                                                   | **Bun** (or tsx)                | `cmd_scenario` delegates to `run_ts()`.                                                                                                 |
+| `bun run test` and CI                                                                                                                                                                  | Node                            | Tests do not go through `run_ts()`; the package script explicitly invokes node.                                                         |
 
 ### Measured effect
 
 Medians, interleaved runs, same machine and same server. These are milliseconds
 saved per invocation, not a multiplier:
 
-| Command | Before (tsx) | After (Bun 1.4.0) | Delta |
-|---|---|---|---|
-| `extract` | 1131.4ms | 721.3ms | **−410ms** |
-| `eval` | 686.0ms | 484.9ms | **−201ms** |
-| `fullpage` | 773.3ms | 590.9ms | **−182ms** |
-| `links` | 699.8ms | 518.7ms | **−181ms** |
-| scratch `.ts` | 654.7ms | 493.6ms | **−161ms** |
-| `snap` | 645.3ms | 511.3ms | **−134ms** |
-| `goto`, `aria`, `text`, `fill`, `click`, `--screenshot`, `--scenarios` | — | — | **0** (within noise) |
+| Command                                                                | Before (tsx) | After (Bun 1.4.0) | Delta                |
+| ---------------------------------------------------------------------- | ------------ | ----------------- | -------------------- |
+| `extract`                                                              | 1131.4ms     | 721.3ms           | **−410ms**           |
+| `eval`                                                                 | 686.0ms      | 484.9ms           | **−201ms**           |
+| `fullpage`                                                             | 773.3ms      | 590.9ms           | **−182ms**           |
+| `links`                                                                | 699.8ms      | 518.7ms           | **−181ms**           |
+| scratch `.ts`                                                          | 654.7ms      | 493.6ms           | **−161ms**           |
+| `snap`                                                                 | 645.3ms      | 511.3ms           | **−134ms**           |
+| `goto`, `aria`, `text`, `fill`, `click`, `--screenshot`, `--scenarios` | —            | —                 | **0** (within noise) |
 
 The zeros are structural, not a shortfall: those commands never start an
 interpreter. The saving is Bun's interpreter startup (~94ms measured bare) plus
@@ -316,7 +317,7 @@ To skip permission prompts, add to `~/.claude/settings.json`:
 ```json
 {
   "permissions": {
-    "allow": ["Skill(dev-browser:dev-browser)", "Bash(npx tsx:*)"]
+    "allow": ["Skill(dev-browser:dev-browser)", "Bash(bun run:*)"]
   }
 }
 ```

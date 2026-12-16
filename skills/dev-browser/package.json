@@ -12,7 +12,7 @@
     "test:watch": "node --import tsx --test --watch 'src/**/*.test.ts'"
   },
   "dependencies": {
-    "express": "^4.21.0",
+    "express": "^5.2.1",
     "playwright": "^1.65.1",
     "playwright-core": "^1.65.1",
     "yaml": "^2.8.2"

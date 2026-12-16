@@ -1,5 +1,12 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
-import { chromium, type Browser, type BrowserContext, type CDPSession, type Frame, type Page } from "playwright";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Frame,
+  type Page,
+} from "playwright";
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { execFile, spawn, type ChildProcess } from "child_process";
 import { join, isAbsolute, resolve } from "path";
@@ -11,7 +18,12 @@ import type {
   ListPagesResponse,
   ServerInfoResponse,
 } from "./types";
-import { humanMouseMove, getElementCenter, startIdleMovement, stopIdleMovement } from "./mouse-human";
+import {
+  humanMouseMove,
+  getElementCenter,
+  startIdleMovement,
+  stopIdleMovement,
+} from "./mouse-human";
 import { resolveField, smartFill } from "./resolve-field.js";
 import { getSnapshotScript } from "./snapshot/browser-script";
 import { CDPConnection, makeUserContext } from "./cdp-page.js";
@@ -142,20 +154,27 @@ async function frontmostApp(): Promise<string | undefined> {
   return new Promise<string | undefined>((resolve): void => {
     execFile(
       "osascript",
-      ["-e", 'tell application "System Events" to get name of first application process whose frontmost is true'],
+      [
+        "-e",
+        'tell application "System Events" to get name of first application process whose frontmost is true',
+      ],
       (err: unknown, stdout: string): void => {
         resolve(err ? undefined : stdout.trim() || undefined);
-      },
+      }
     );
   });
 }
 
 function activateApp(appName: string): Promise<void> {
   return new Promise<void>((resolve): void => {
-    execFile("osascript", ["-e", `tell application "${appName.replace(/"/g, "")}" to activate`], (): void => {
-      // best-effort: the app may have quit, or lack automation permission
-      resolve();
-    });
+    execFile(
+      "osascript",
+      ["-e", `tell application "${appName.replace(/"/g, "")}" to activate`],
+      (): void => {
+        // best-effort: the app may have quit, or lack automation permission
+        resolve();
+      }
+    );
   });
 }
 
@@ -171,12 +190,14 @@ async function restoreFocus(appName: string | undefined): Promise<void> {
   while (Date.now() < deadline) {
     const now = await frontmostApp();
     if (now !== undefined && AUTOMATION_APP_RE.test(now)) {
-      await activateApp(appName);  // the browser grabbed focus — take it back
+      await activateApp(appName); // the browser grabbed focus — take it back
       stableChecks = 0;
     } else if (++stableChecks >= 2) {
-      return;  // frontmost is no longer the browser, twice running — settled
+      return; // frontmost is no longer the browser, twice running — settled
     }
-    await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, FOCUS_REASSERT_POLL_MS); });
+    await new Promise<void>((resolve: () => void): void => {
+      setTimeout(resolve, FOCUS_REASSERT_POLL_MS);
+    });
   }
 }
 
@@ -187,7 +208,9 @@ async function restoreFocus(appName: string | undefined): Promise<void> {
 function withTimeout<T>(promise: Promise<T>, milliseconds: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_: unknown, reject: (reason: Error) => void): void => {
-    timer = setTimeout((): void => { reject(new Error(`Timeout: ${message}`)); }, milliseconds);
+    timer = setTimeout((): void => {
+      reject(new Error(`Timeout: ${message}`));
+    }, milliseconds);
   });
   return Promise.race([promise, timeoutPromise]).finally((): void => {
     if (timer) clearTimeout(timer);
@@ -292,11 +315,14 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   const profileDir = options.profileDir;
   const browserMode = options.browserMode ?? "dev";
   const userCdpPort = options.userCdpPort ?? DEFAULT_USER_CDP_PORT; // Default user Chrome CDP port
-  const idleTtlMs = options.idleTtlMs ?? envNumber("DEV_BROWSER_IDLE_TTL_MIN", DEFAULT_IDLE_TTL_MIN) * MS_PER_MIN;
-  const idleSweepIntervalMs = options.idleSweepIntervalMs
-    ?? envNumber("DEV_BROWSER_IDLE_SWEEP_SEC", DEFAULT_IDLE_SWEEP_SEC) * MS_PER_SEC;
-  const serverIdleMs = options.serverIdleMs
-    ?? envNumber("DEV_BROWSER_SERVER_IDLE_MIN", DEFAULT_SERVER_IDLE_MIN) * MS_PER_MIN;
+  const idleTtlMs =
+    options.idleTtlMs ?? envNumber("DEV_BROWSER_IDLE_TTL_MIN", DEFAULT_IDLE_TTL_MIN) * MS_PER_MIN;
+  const idleSweepIntervalMs =
+    options.idleSweepIntervalMs ??
+    envNumber("DEV_BROWSER_IDLE_SWEEP_SEC", DEFAULT_IDLE_SWEEP_SEC) * MS_PER_SEC;
+  const serverIdleMs =
+    options.serverIdleMs ??
+    envNumber("DEV_BROWSER_SERVER_IDLE_MIN", DEFAULT_SERVER_IDLE_MIN) * MS_PER_MIN;
 
   console.log(`Browser mode: ${browserMode}`);
 
@@ -332,26 +358,30 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   // spawn + attach + background create + goto + screenshot, 0 of 67 frontmost
   // samples on the automation browser. test-focus-launch.ts is the live check.
   const quietLaunch = isMac && !headless && browserMode !== "user";
-  const QUIET_VIEWPORT = { width: 1280, height: 720 };  // launchPersistentContext's default
+  const QUIET_VIEWPORT = { width: 1280, height: 720 }; // launchPersistentContext's default
   let quietBrowser: Browser | null = null;
   let quietChild: ChildProcess | null = null;
 
   async function launchQuietly(): Promise<void> {
-    const child = spawn(chromium.executablePath(), [
-      "--no-startup-window",
-      `--remote-debugging-port=${cdpPort}`,
-      `--user-data-dir=${userDataDir}`,
-      "--use-mock-keychain", // silence macOS keychain noise (userCanceledErr -128)
-      "--restore-last-session",
-      "--disable-session-crashed-bubble",
-      "--no-first-run",
-      "--no-default-browser-check",
-      // A background tab in an occluded window must still render for screenshots.
-      "--disable-background-timer-throttling",
-      "--disable-backgrounding-occluded-windows",
-      "--disable-renderer-backgrounding",
-      ...(browserMode === "stealth" ? ["--disable-blink-features=AutomationControlled"] : []),
-    ], { stdio: "ignore" });
+    const child = spawn(
+      chromium.executablePath(),
+      [
+        "--no-startup-window",
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${userDataDir}`,
+        "--use-mock-keychain", // silence macOS keychain noise (userCanceledErr -128)
+        "--restore-last-session",
+        "--disable-session-crashed-bubble",
+        "--no-first-run",
+        "--no-default-browser-check",
+        // A background tab in an occluded window must still render for screenshots.
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+        ...(browserMode === "stealth" ? ["--disable-blink-features=AutomationControlled"] : []),
+      ],
+      { stdio: "ignore" }
+    );
     quietChild = child;
     // A spawn 'error' (e.g. ENOENT on a missing Chromium binary) with no
     // listener is an uncaught exception that crashes the whole server — race it
@@ -362,10 +392,16 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     });
     // If the spawn succeeds the error never fires and this rejection must not
     // linger as an unhandled rejection.
-    void spawnError.catch((): void => { void 0; });
+    void spawnError.catch((): void => {
+      void 0;
+    });
     const cdpInfo = await Promise.race([
       fetchWithRetry<{ webSocketDebuggerUrl: string }>(
-        `http://127.0.0.1:${cdpPort}/json/version`, 30, 100, TIMEOUTS.FETCH_ATTEMPT),
+        `http://127.0.0.1:${cdpPort}/json/version`,
+        30,
+        100,
+        TIMEOUTS.FETCH_ATTEMPT
+      ),
       spawnError,
     ]);
     wsEndpoint = cdpInfo.webSocketDebuggerUrl;
@@ -384,13 +420,19 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     // port is taken (measured 2026-09-29, binds ::1 while the old browser
     // keeps 127.0.0.1), so the identity check below is the real guard.
     if (child.exitCode !== null || child.signalCode !== null) {
-      try { await candidate.close(); } catch { void 0; /* close() on a CDP attach only disconnects — the foreign browser keeps running */ }
+      try {
+        await candidate.close();
+      } catch {
+        void 0; /* close() on a CDP attach only disconnects — the foreign browser keeps running */
+      }
       quietBrowser = null;
-      quietChild = null;   // child already exited — drop the dead reference
-      console.error(`REFUSING foreign attach on CDP port ${cdpPort}: spawned Chromium exited (code ${child.exitCode ?? child.signalCode}) before attach`);
+      quietChild = null; // child already exited — drop the dead reference
+      console.error(
+        `REFUSING foreign attach on CDP port ${cdpPort}: spawned Chromium exited (code ${child.exitCode ?? child.signalCode}) before attach`
+      );
       throw new Error(
         `Quiet launch: spawned Chromium exited (code ${child.exitCode ?? child.signalCode}) before attach — ` +
-        `port ${cdpPort} is served by another browser, refusing to attach to it`,
+          `port ${cdpPort} is served by another browser, refusing to attach to it`
       );
     }
     await verifyAttachedBrowserIsOurs(candidate, child);
@@ -420,20 +462,26 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       const session = await withTimeout(
         browser.newBrowserCDPSession(),
         TIMEOUTS.SHORT,
-        "newBrowserCDPSession timed out",
+        "newBrowserCDPSession timed out"
       );
       try {
         const { processInfo } = await withTimeout(
           session.send("SystemInfo.getProcessInfo"),
           TIMEOUTS.SHORT,
-          "SystemInfo.getProcessInfo timed out",
+          "SystemInfo.getProcessInfo timed out"
         );
         const browserProc = processInfo.find((p): boolean => p.type === "browser");
         if (browserProc) ours = browserProc.id === child.pid;
       } finally {
-        try { await withTimeout(session.detach(), TIMEOUTS.SHORT, "session detach timed out"); } catch { void 0; /* browser may be gone */ }
+        try {
+          await withTimeout(session.detach(), TIMEOUTS.SHORT, "session detach timed out");
+        } catch {
+          void 0; /* browser may be gone */
+        }
       }
-    } catch { void 0; /* method unsupported, timed out, or session failed — fall back below */ }
+    } catch {
+      void 0; /* method unsupported, timed out, or session failed — fall back below */
+    }
 
     if (ours === null) {
       // Fallback: compare the browser GUID each stack serves on /json/version.
@@ -441,24 +489,38 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       // DIFFERENT guid behind [::1] than behind 127.0.0.1 proves the split.
       const guidOn = async (host: string): Promise<string | null> => {
         try {
-          const r = await fetch(`http://${host}:${cdpPort}/json/version`, { signal: AbortSignal.timeout(1500) });
+          const r = await fetch(`http://${host}:${cdpPort}/json/version`, {
+            signal: AbortSignal.timeout(1500),
+          });
           const j = (await r.json()) as { webSocketDebuggerUrl?: string };
           return j.webSocketDebuggerUrl?.split("/devtools/browser/")[1] ?? null;
-        } catch { return null; }
+        } catch {
+          return null;
+        }
       };
       const [v4, v6] = await Promise.all([guidOn("127.0.0.1"), guidOn("[::1]")]);
       if (v4 !== null && v6 !== null && v4 !== v6) ours = false;
     }
 
     if (ours === false) {
-      console.error(`REFUSING foreign attach on CDP port ${cdpPort}: attached browser is not our spawned child (pid ${child.pid ?? "?"})`);
-      try { await browser.close(); } catch { void 0; /* disconnect only */ }
-      try { child.kill("SIGKILL"); } catch { void 0; /* orphan already gone */ }
+      console.error(
+        `REFUSING foreign attach on CDP port ${cdpPort}: attached browser is not our spawned child (pid ${child.pid ?? "?"})`
+      );
+      try {
+        await browser.close();
+      } catch {
+        void 0; /* disconnect only */
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        void 0; /* orphan already gone */
+      }
       quietBrowser = null;
       quietChild = null;
       throw new Error(
         `Quiet launch refused: CDP port ${cdpPort} answered from a browser that is not our spawned child ` +
-        `(pid ${child.pid ?? "?"}) — a foreign/stale browser holds the port`,
+          `(pid ${child.pid ?? "?"}) — a foreign/stale browser holds the port`
       );
     }
   }
@@ -470,7 +532,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   async function waitForQuietChildExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
     if (quietChildExited(child)) return true;
     await new Promise<void>((resolve): void => {
-      const timer = setTimeout((): void => { resolve(); }, timeoutMs);
+      const timer = setTimeout((): void => {
+        resolve();
+      }, timeoutMs);
       child.once("exit", (): void => {
         clearTimeout(timer);
         resolve();
@@ -488,17 +552,31 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     const child = quietChild;
     try {
       if (quietBrowser) {
-        await withTimeout((async (): Promise<void> => {
-          const session = await quietBrowser!.newBrowserCDPSession();
-          await session.send("Browser.close");
-        })(), TIMEOUTS.SETTLE, "Browser.close timed out during shutdown");
+        await withTimeout(
+          (async (): Promise<void> => {
+            const session = await quietBrowser!.newBrowserCDPSession();
+            await session.send("Browser.close");
+          })(),
+          TIMEOUTS.SETTLE,
+          "Browser.close timed out during shutdown"
+        );
       }
-    } catch { void 0; /* cleanup: browser already gone or unresponsive — signal the child below */ }
+    } catch {
+      void 0; /* cleanup: browser already gone or unresponsive — signal the child below */
+    }
     if (child && !quietChildExited(child)) {
       if (!(await waitForQuietChildExit(child, 1500))) {
-        try { child.kill("SIGTERM"); } catch { void 0; /* child already gone */ }
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          void 0; /* child already gone */
+        }
         if (!(await waitForQuietChildExit(child, 1500))) {
-          try { child.kill("SIGKILL"); } catch { void 0; /* child already gone */ }
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            void 0; /* child already gone */
+          }
           await waitForQuietChildExit(child, 1000);
         }
       }
@@ -507,18 +585,28 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     // CDP websocket. On a server that had pages attached, that websocket handle
     // can keep node alive after Chromium is gone — so the idle cleanup ran but
     // the process never exited. close() on a CDP attach only disconnects locally.
-    try { await quietBrowser?.close(); } catch { void 0; /* cleanup: local connection may already be closed */ }
+    try {
+      await quietBrowser?.close();
+    } catch {
+      void 0; /* cleanup: local connection may already be closed */
+    }
   }
 
   // Reusable launcher for dev/stealth modes — called on startup and after browser crash
   // Never fall back to process.cwd() — that scatters .browser-data (and stale
   // Singleton locks) into whatever project dir the server was launched from.
   // Default to the canonical DEV_BROWSER_HOME/profiles/<mode> instead.
-  const userDataDir = (browserMode !== "user")
-    ? (profileDir
+  const userDataDir =
+    browserMode !== "user"
+      ? profileDir
         ? join(profileDir, "browser-data")
-        : join(process.env.DEV_BROWSER_HOME || join(process.env.HOME || "/tmp", ".dev-browser"), "profiles", browserMode, "browser-data"))
-    : "";
+        : join(
+            process.env.DEV_BROWSER_HOME || join(process.env.HOME || "/tmp", ".dev-browser"),
+            "profiles",
+            browserMode,
+            "browser-data"
+          )
+      : "";
 
   async function launchBrowserContext(): Promise<void> {
     if (browserMode !== "user") {
@@ -558,15 +646,16 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
           "--use-mock-keychain", // silence macOS keychain noise (userCanceledErr -128)
           "--restore-last-session",
           "--disable-session-crashed-bubble",
-          ...(browserMode === "stealth" ? [
-            "--disable-blink-features=AutomationControlled",
-          ] : []),
+          ...(browserMode === "stealth" ? ["--disable-blink-features=AutomationControlled"] : []),
         ],
       });
       console.log("Browser launched with persistent profile...");
       const cdpInfo = await fetchWithRetry<{ webSocketDebuggerUrl: string }>(
         `http://127.0.0.1:${cdpPort}/json/version`,
-        DEFAULT_MAX_RETRIES, DEFAULT_RETRY_DELAY, TIMEOUTS.FETCH_ATTEMPT);
+        DEFAULT_MAX_RETRIES,
+        DEFAULT_RETRY_DELAY,
+        TIMEOUTS.FETCH_ATTEMPT
+      );
       wsEndpoint = cdpInfo.webSocketDebuggerUrl;
     }
   }
@@ -580,7 +669,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   let relaunchInFlight: Promise<void> | null = null;
   function ensureContext(): Promise<void> {
     if (browserMode === "user") return Promise.resolve();
-    relaunchInFlight ??= ensureContextOnce().finally((): void => { relaunchInFlight = null; });
+    relaunchInFlight ??= ensureContextOnce().finally((): void => {
+      relaunchInFlight = null;
+    });
     return relaunchInFlight;
   }
   async function ensureContextOnce(): Promise<void> {
@@ -589,7 +680,8 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       // context survives its browser's death, so ask the connection too.
       if (quietBrowser && !quietBrowser.isConnected()) throw new Error("browser disconnected");
       await context.pages();
-    } catch { void 0; /* best-effort: browser context dead, relaunching below */
+    } catch {
+      void 0; /* best-effort: browser context dead, relaunching below */
       console.log("Browser context is dead — relaunching...");
       registry.clear();
       // Kill our tracked stale child, then free the CDP port — the old
@@ -600,7 +692,11 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       // --remote-debugging-port AND --user-data-dir; a foreign holder refuses
       // instead of letting us attach to it, and a port we cannot probe is
       // treated as held until the deadline rather than read as free.
-      try { quietChild?.kill("SIGKILL"); } catch { void 0; /* child already gone */ }
+      try {
+        quietChild?.kill("SIGKILL");
+      } catch {
+        void 0; /* child already gone */
+      }
       await freeCdpPort(cdpPort, userDataDir);
       await launchBrowserContext();
       // Verify the relaunched browser is actually functional before declaring
@@ -644,7 +740,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       console.error("");
       console.error("Even when enabled, dev-browser only ever closes tabs IT created.");
       console.error("==================================\n");
-      throw new Error("user mode is disabled by default — pass --allow-primary (DEV_BROWSER_ALLOW_PRIMARY=1) to opt in");
+      throw new Error(
+        "user mode is disabled by default — pass --allow-primary (DEV_BROWSER_ALLOW_PRIMARY=1) to opt in"
+      );
     }
 
     // USER MODE: Connect to user's existing Chrome browser
@@ -654,7 +752,10 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     try {
       const cdpInfo = await fetchWithRetry<{ webSocketDebuggerUrl: string }>(
         `http://127.0.0.1:${userCdpPort}/json/version`,
-        DEFAULT_MAX_RETRIES, DEFAULT_RETRY_DELAY, TIMEOUTS.FETCH_ATTEMPT);
+        DEFAULT_MAX_RETRIES,
+        DEFAULT_RETRY_DELAY,
+        TIMEOUTS.FETCH_ATTEMPT
+      );
       wsEndpoint = cdpInfo.webSocketDebuggerUrl;
 
       // Raw CDP single-target driver — NOT Playwright's connectOverCDP, which
@@ -662,7 +763,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       // hangs forever (see cdp-page.ts header). We attach only to tabs we create.
       userConn = await CDPConnection.connect(wsEndpoint);
       context = makeUserContext(userConn) as unknown as BrowserContext;
-      console.log("Connected to user's browser via raw CDP (single-target mode — your existing tabs are untouched)");
+      console.log(
+        "Connected to user's browser via raw CDP (single-target mode — your existing tabs are untouched)"
+      );
     } catch (err) {
       console.error("\n=== USER MODE SETUP REQUIRED ===");
       console.error("To use --user mode, start your browser with remote debugging:");
@@ -688,10 +791,16 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       if (restoredPages.length > 0) {
         console.log(`Closing ${restoredPages.length} restored tab(s) from previous session...`);
         for (const restoredPage of restoredPages) {
-          try { await restoredPage.close(); } catch { void 0; /* cleanup: page already closed */ }
+          try {
+            await restoredPage.close();
+          } catch {
+            void 0; /* cleanup: page already closed */
+          }
         }
       }
-    } catch { void 0; /* best-effort: context may not support pages() yet */ }
+    } catch {
+      void 0; /* best-effort: context may not support pages() yet */
+    }
   }
 
   console.log(`CDP WebSocket endpoint: ${wsEndpoint}`);
@@ -763,7 +872,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   }
 
   async function closeIdle(page: Page, label: string, idleMs: number): Promise<void> {
-    console.log(`[idle-ttl] closing ${label} — idle ${Math.round(idleMs / MS_PER_SEC)}s > ${Math.round(idleTtlMs / MS_PER_SEC)}s, url=${page.url()}`);
+    console.log(
+      `[idle-ttl] closing ${label} — idle ${Math.round(idleMs / MS_PER_SEC)}s > ${Math.round(idleTtlMs / MS_PER_SEC)}s, url=${page.url()}`
+    );
     try {
       await withTimeout(page.close(), TIMEOUTS.MEDIUM, "page.close() timed out after 10s");
     } catch (err) {
@@ -790,11 +901,16 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
         closed.registered.push(name);
       }
       let pages: Page[] = [];
-      try { pages = context.pages(); } catch { void 0; /* context dead — ensureContext relaunches on next request */ }
+      try {
+        pages = context.pages();
+      } catch {
+        void 0; /* context dead — ensureContext relaunches on next request */
+      }
       for (const page of pages) {
         if (registeredPages.has(page) || page.isClosed()) continue;
         // Re-check: a POST /pages may have registered it since the snapshot.
-        if (Array.from(registry.values()).some((e: PageEntry): boolean => e.page === page)) continue;
+        if (Array.from(registry.values()).some((e: PageEntry): boolean => e.page === page))
+          continue;
         const idle = now - trackUnowned(page, now);
         if (idle <= idleTtlMs) continue;
         const url = page.url();
@@ -807,27 +923,38 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     return closed;
   }
 
-  const idleSweepTimer = browserMode !== "user" && idleTtlMs > 0
-    ? setInterval((): void => { void sweepIdlePages().catch((err: unknown): void => { console.warn(`[idle-ttl] sweep failed: ${String(err)}`); }); }, idleSweepIntervalMs)
-    : null;
+  const idleSweepTimer =
+    browserMode !== "user" && idleTtlMs > 0
+      ? setInterval((): void => {
+          void sweepIdlePages().catch((err: unknown): void => {
+            console.warn(`[idle-ttl] sweep failed: ${String(err)}`);
+          });
+        }, idleSweepIntervalMs)
+      : null;
   idleSweepTimer?.unref();
-  console.log(idleSweepTimer
-    ? `Idle-tab TTL: ${String(Math.round(idleTtlMs / MS_PER_SEC))}s (sweep every ${String(idleSweepIntervalMs / MS_PER_SEC)}s)`
-    : `Idle-tab TTL: off${browserMode === "user" ? " (user mode)" : ""}`);
+  console.log(
+    idleSweepTimer
+      ? `Idle-tab TTL: ${String(Math.round(idleTtlMs / MS_PER_SEC))}s (sweep every ${String(idleSweepIntervalMs / MS_PER_SEC)}s)`
+      : `Idle-tab TTL: off${browserMode === "user" ? " (user mode)" : ""}`
+  );
 
   // Helper to get CDP targetId for a page (with timeout to prevent hangs)
   async function getTargetId(page: Page): Promise<string> {
     // User mode: CDPPage already knows its targetId (it created the tab).
     if (browserMode === "user") return (page as unknown as { targetId: string }).targetId;
-    return withTimeout((async (): Promise<string> => {
-      const cdpSession = await context.newCDPSession(page);
-      try {
-        const { targetInfo } = await cdpSession.send("Target.getTargetInfo");
-        return targetInfo.targetId;
-      } finally {
-        await cdpSession.detach();
-      }
-    })(), TIMEOUTS.MEDIUM, "getTargetId timed out after 10s");
+    return withTimeout(
+      (async (): Promise<string> => {
+        const cdpSession = await context.newCDPSession(page);
+        try {
+          const { targetInfo } = await cdpSession.send("Target.getTargetInfo");
+          return targetInfo.targetId;
+        } finally {
+          await cdpSession.detach();
+        }
+      })(),
+      TIMEOUTS.MEDIUM,
+      "getTargetId timed out after 10s"
+    );
   }
 
   // ── Quiet page creation (headful dev/stealth only) ───────────────
@@ -874,7 +1001,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   // have (osascript answers -1743; no osascript child ever appeared under the
   // server during a create), so on its own it never fired.
   let quietSession: CDPSession | null = null;
-  let quietSessionContext: BrowserContext | null = null;  // invalidated on relaunch
+  let quietSessionContext: BrowserContext | null = null; // invalidated on relaunch
   // The shared automation window + a measured regime flag (hidden tabs freeze).
   let quietWindowId: number | null = null;
   let quietTabsThrottle = false;
@@ -908,7 +1035,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
           before.add(candidate);
           if ((await getTargetId(candidate)) === targetId) return { page: candidate, targetId };
         }
-        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 25); });
+        await new Promise<void>((resolve: () => void): void => {
+          setTimeout(resolve, 25);
+        });
       }
       throw new Error(`Quiet page creation: target ${targetId} never surfaced in the context`);
     };
@@ -930,26 +1059,45 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
           let sharedWindowAlive = false;
           for (const entry of registry.values()) {
             try {
-              const { windowId: w } = await session.send("Browser.getWindowForTarget", { targetId: entry.targetId });
-              if (w === quietWindowId) { sharedWindowAlive = true; break; }
-            } catch { void 0; /* entry's target may be gone — check the next */ }
+              const { windowId: w } = await session.send("Browser.getWindowForTarget", {
+                targetId: entry.targetId,
+              });
+              if (w === quietWindowId) {
+                sharedWindowAlive = true;
+                break;
+              }
+            } catch {
+              void 0; /* entry's target may be gone — check the next */
+            }
           }
           if (sharedWindowAlive) {
-            console.warn(`Quiet page ${targetId} landed in window ${windowId}, expected shared window ${quietWindowId} — harmless but untidy`);
+            console.warn(
+              `Quiet page ${targetId} landed in window ${windowId}, expected shared window ${quietWindowId} — harmless but untidy`
+            );
           } else {
             quietWindowId = windowId;
           }
         }
-      } catch { void 0; /* bookkeeping only — never fail a create over it */ }
+      } catch {
+        void 0; /* bookkeeping only — never fail a create over it */
+      }
 
       // Rendering check (see header): on a Chromium that hides background
       // tabs this answers "hidden" and we re-create the page as its own
       // window instead — the fd61f81 shape. ~15ms per create.
-      const visibility = await page.evaluate("document.visibilityState").catch((): string => "visible");
+      const visibility = await page
+        .evaluate("document.visibilityState")
+        .catch((): string => "visible");
       if (visibility !== "visible") {
-        console.warn(`Quiet page ${targetId} reports visibilityState=${visibility} — this Chromium throttles background tabs, falling back to per-page windows`);
+        console.warn(
+          `Quiet page ${targetId} reports visibilityState=${visibility} — this Chromium throttles background tabs, falling back to per-page windows`
+        );
         quietTabsThrottle = true;
-        try { await page.close(); } catch { void 0; /* already gone */ }
+        try {
+          await page.close();
+        } catch {
+          void 0; /* already gone */
+        }
         ({ page, targetId } = await create(true));
       }
     }
@@ -989,12 +1137,21 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     next();
   });
   app.use(express.json());
-
-  // Any request under /pages/:name counts as activity on that page.
-  app.use("/pages/:name", (req: Request<{ name: string }>, _res: Response, next: NextFunction): void => {
-    touchPage(req.params.name);
+  // Express 5 leaves req.body undefined when a request carries no JSON body;
+  // the handlers destructure it, so keep Express 4's empty-object default.
+  app.use((req: Request, _res: Response, next: NextFunction): void => {
+    req.body ??= {};
     next();
   });
+
+  // Any request under /pages/:name counts as activity on that page.
+  app.use(
+    "/pages/:name",
+    (req: Request<{ name: string }>, _res: Response, next: NextFunction): void => {
+      touchPage(req.params.name);
+      next();
+    }
+  );
 
   // GET / - server info
   app.get("/", (_req: Request, res: Response): void => {
@@ -1007,7 +1164,8 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     try {
       // Verify context is actually functional, not just that Express is running
       await context.pages();
-    } catch { void 0; /* best-effort: browser context is dead */
+    } catch {
+      void 0; /* best-effort: browser context is dead */
       res.status(HTTP.SERVICE_UNAVAILABLE).send("browser-dead");
       return;
     }
@@ -1018,7 +1176,10 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     // did nothing. Only the explicit --server path asks for this; it creates one
     // background window (no focus steal), evaluates in it, waits for one animation
     // frame, takes an 8x8 screenshot and closes it.
-    if (req.query.deep !== "1") { res.status(HTTP.OK).send("ok"); return; }
+    if (req.query.deep !== "1") {
+      res.status(HTTP.OK).send("ok");
+      return;
+    }
     let probe: Page | null = null;
     const work = (async (): Promise<boolean> => {
       probe = await createPageQuietly();
@@ -1026,21 +1187,40 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       // A Chrome that evaluates but never RENDERS is wedged too (dev-browser#5):
       // every screenshot and every Playwright "stable" wait hangs. Require one
       // animation frame and a tiny screenshot inside the same 10 s budget.
-      const ticked = await probe.evaluate((): Promise<boolean> => new Promise((resolve: (v: boolean) => void): void => {
-        (globalThis as unknown as { requestAnimationFrame: (cb: () => void) => number }).requestAnimationFrame((): void => { resolve(true); });
-        setTimeout((): void => { resolve(false); }, 2000);
-      }));
+      const ticked = await probe.evaluate(
+        (): Promise<boolean> =>
+          new Promise((resolve: (v: boolean) => void): void => {
+            (
+              globalThis as unknown as { requestAnimationFrame: (cb: () => void) => number }
+            ).requestAnimationFrame((): void => {
+              resolve(true);
+            });
+            setTimeout((): void => {
+              resolve(false);
+            }, 2000);
+          })
+      );
       if (!ticked) return false;
       await probe.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 }, timeout: 4000 });
       return true;
     })();
     const timeout = new Promise<boolean>((resolve: (v: boolean) => void): void => {
-      setTimeout((): void => { resolve(false); }, 10_000);
+      setTimeout((): void => {
+        resolve(false);
+      }, 10_000);
     });
     let ok = false;
-    try { ok = await Promise.race([work, timeout]); } catch { ok = false; }
+    try {
+      ok = await Promise.race([work, timeout]);
+    } catch {
+      ok = false;
+    }
     const toClose: Page | null = probe;
-    if (toClose) { void (toClose as Page).close().catch((): void => { void 0; }); }
+    if (toClose) {
+      void (toClose as Page).close().catch((): void => {
+        void 0;
+      });
+    }
     res.status(ok ? HTTP.OK : HTTP.SERVICE_UNAVAILABLE).send(ok ? "ok" : "browser-wedged");
   });
 
@@ -1092,13 +1272,18 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
         if (entry.page.isClosed()) {
           throw new Error("page closed");
         }
-        await entry.page.evaluate((): boolean => true).catch(async (): Promise<void> => {
-          // Page might be mid-navigation — wait briefly and retry once
-          await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, LIMITS.RETRY_DELAY); });
-          if (entry!.page.isClosed()) throw new Error("page closed");
-          await entry!.page.evaluate((): boolean => true);
-        });
-      } catch { void 0; /* selector: page is stale, will recreate below */
+        await entry.page
+          .evaluate((): boolean => true)
+          .catch(async (): Promise<void> => {
+            // Page might be mid-navigation — wait briefly and retry once
+            await new Promise<void>((resolve: () => void): void => {
+              setTimeout(resolve, LIMITS.RETRY_DELAY);
+            });
+            if (entry!.page.isClosed()) throw new Error("page closed");
+            await entry!.page.evaluate((): boolean => true);
+          });
+      } catch {
+        void 0; /* selector: page is stale, will recreate below */
         // Page is truly dead/closed — remove stale entry and recreate
         console.log(`Page "${name}" was stale, recreating...`);
         registry.delete(name);
@@ -1114,7 +1299,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       const { project } = body;
       if (project) {
         const owned = Array.from(registry.keys()).filter((n: string): boolean =>
-          n.startsWith(`${project}-`),
+          n.startsWith(`${project}-`)
         );
         if (owned.length >= LIMITS.MAX_PAGES_PER_PROJECT) {
           res.status(HTTP.TOO_MANY_REQUESTS).json({
@@ -1123,7 +1308,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
               `(limit ${String(LIMITS.MAX_PAGES_PER_PROJECT)}): ${owned.join(", ")}. ` +
               `Each open tab costs ~85MB in the SHARED browser, so close what you finished with:\n` +
               `  dev-browser.sh --cleanup --mine        # close this project's pages\n` +
-            `  dev-browser.sh --cleanup --only <page> # close just one (use this from a tool)\n` +
+              `  dev-browser.sh --cleanup --only <page> # close just one (use this from a tool)\n` +
               `  await client.close("<name>")           # close one from a script\n` +
               `Reuse an existing page name instead of opening another, or raise the cap with ` +
               `DEV_BROWSER_MAX_PAGES=N when starting the server.`,
@@ -1147,7 +1332,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
           return context.newPage();
         }),
         TIMEOUTS.LONG,
-        "Page creation timed out after 30s",
+        "Page creation timed out after 30s"
       );
       // A CDP-attached context has no default viewport; keep the size a
       // persistent launch would have given the page.
@@ -1188,28 +1373,39 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     try {
       const url = entry.page.url();
       console.log(`POST /pages "${name}" → targetId=${entry.targetId}, url=${url}`);
-    } catch { void 0; /* best-effort: page may have been closed during logging */ }
+    } catch {
+      void 0; /* best-effort: page may have been closed during logging */
+    }
 
     const response: GetPageResponse = { wsEndpoint, name, targetId: entry.targetId };
     res.json(response);
   });
 
   // DELETE /pages/:name - close a page
-  app.delete("/pages/:name", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const name = decodeURIComponent(req.params.name);
-    const entry = registry.get(name);
+  app.delete(
+    "/pages/:name",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const name = decodeURIComponent(req.params.name);
+      const entry = registry.get(name);
 
-    if (entry) {
-      try {
-        await withTimeout(entry.page.close(), TIMEOUTS.MEDIUM, "page.close() timed out after 10s");
-      } catch { void 0; /* cleanup: force-remove from registry even if close hangs */ }
-      registry.delete(name);
-      res.json({ success: true });
-      return;
+      if (entry) {
+        try {
+          await withTimeout(
+            entry.page.close(),
+            TIMEOUTS.MEDIUM,
+            "page.close() timed out after 10s"
+          );
+        } catch {
+          void 0; /* cleanup: force-remove from registry even if close hangs */
+        }
+        registry.delete(name);
+        res.json({ success: true });
+        return;
+      }
+
+      res.status(HTTP.NOT_FOUND).json({ error: "page not found" });
     }
-
-    res.status(HTTP.NOT_FOUND).json({ error: "page not found" });
-  });
+  );
 
   // Screenshot paths arrive from shell callers, so they arrive broken in two
   // ways that both used to litter the server's cwd (the skill repo) with junk
@@ -1220,136 +1416,191 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   // screenshots dir instead of process.cwd().
   function resolveScreenshotPath(savePath: string): string {
     if (/\$\{|\$\(/.test(savePath)) {
-      throw new Error(`Unexpanded variable in screenshot path: "${savePath}" — use double quotes in the shell, or pass an absolute path`);
+      throw new Error(
+        `Unexpanded variable in screenshot path: "${savePath}" — use double quotes in the shell, or pass an absolute path`
+      );
     }
     if (savePath.startsWith("-")) {
       throw new Error(`Screenshot path looks like a flag, not a path: "${savePath}"`);
     }
     if (isAbsolute(savePath)) return savePath;
-    const screenshotsRoot = process.env.SCREENSHOTS_DIR
-      || join(process.env.DEV_BROWSER_HOME || join(process.env.HOME || "/tmp", ".dev-browser"), "screenshots");
+    const screenshotsRoot =
+      process.env.SCREENSHOTS_DIR ||
+      join(
+        process.env.DEV_BROWSER_HOME || join(process.env.HOME || "/tmp", ".dev-browser"),
+        "screenshots"
+      );
     return resolve(screenshotsRoot, savePath);
   }
 
   // POST /pages/:name/screenshot - take screenshot using server's Page object
   // This avoids stale CDP reconnection issues
-  app.post("/pages/:name/screenshot", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const name = decodeURIComponent(req.params.name);
-    const entry = registry.get(name);
+  app.post(
+    "/pages/:name/screenshot",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const name = decodeURIComponent(req.params.name);
+      const entry = registry.get(name);
 
-    if (!entry) {
-      res.status(HTTP.NOT_FOUND).json({ error: `Page "${name}" not found` });
-      return;
-    }
-
-    try {
-      const { path: savePath, fullPage, selector } = req.body as { path?: string; fullPage?: boolean; selector?: string };
-      const screenshotPath = savePath ? resolveScreenshotPath(savePath) : `/tmp/screenshot-${Date.now()}.png`;
-      if (selector) {
-        // Element-level screenshot: scroll into view + clip to element bounds
-        const locator = entry.page.locator(selector).first();
-        await locator.scrollIntoViewIfNeeded({ timeout: TIMEOUTS.SHORT });
-        await locator.screenshot({ path: screenshotPath });
-      } else {
-        await entry.page.screenshot({ path: screenshotPath, fullPage: fullPage !== false });
+      if (!entry) {
+        res.status(HTTP.NOT_FOUND).json({ error: `Page "${name}" not found` });
+        return;
       }
-      const url = entry.page.url();
-      const viewport = entry.page.viewportSize() ?? await entry.page.evaluate((): { width: number; height: number } => ({ width: window.innerWidth, height: window.innerHeight })).catch((): null => null);
-      const vpStr = viewport ? `${viewport.width}x${viewport.height}` : 'unknown';
-      console.log(`Screenshot "${name}" → ${screenshotPath} (url=${url}${selector ? `, selector=${selector}` : ''})`);
-      res.json({ success: true, path: screenshotPath, url, viewport: vpStr });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.status(HTTP.SERVER_ERROR).json({ error: msg });
+
+      try {
+        const {
+          path: savePath,
+          fullPage,
+          selector,
+        } = req.body as { path?: string; fullPage?: boolean; selector?: string };
+        const screenshotPath = savePath
+          ? resolveScreenshotPath(savePath)
+          : `/tmp/screenshot-${Date.now()}.png`;
+        if (selector) {
+          // Element-level screenshot: scroll into view + clip to element bounds
+          const locator = entry.page.locator(selector).first();
+          await locator.scrollIntoViewIfNeeded({ timeout: TIMEOUTS.SHORT });
+          await locator.screenshot({ path: screenshotPath });
+        } else {
+          await entry.page.screenshot({ path: screenshotPath, fullPage: fullPage !== false });
+        }
+        const url = entry.page.url();
+        const viewport =
+          entry.page.viewportSize() ??
+          (await entry.page
+            .evaluate((): { width: number; height: number } => ({
+              width: window.innerWidth,
+              height: window.innerHeight,
+            }))
+            .catch((): null => null));
+        const vpStr = viewport ? `${viewport.width}x${viewport.height}` : "unknown";
+        console.log(
+          `Screenshot "${name}" → ${screenshotPath} (url=${url}${selector ? `, selector=${selector}` : ""})`
+        );
+        res.json({ success: true, path: screenshotPath, url, viewport: vpStr });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res.status(HTTP.SERVER_ERROR).json({ error: msg });
+      }
     }
-  });
+  );
 
   // POST /pages/:name/aria - get ARIA accessibility snapshot using server's Page object
   // This avoids client-side connectOverCDP which can timeout on heavy pages
-  app.post("/pages/:name/aria", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const name = decodeURIComponent(req.params.name);
-    const entry = registry.get(name);
+  app.post(
+    "/pages/:name/aria",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const name = decodeURIComponent(req.params.name);
+      const entry = registry.get(name);
 
-    if (!entry) {
-      res.status(HTTP.NOT_FOUND).json({ error: `Page "${name}" not found` });
-      return;
-    }
-
-    try {
-      const snapshotScript = getSnapshotScript();
-      const snapshot = await withTimeout(entry.page.evaluate((script: string): any => {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const globals = globalThis as any;
-        if (!globals.__devBrowser_getAISnapshot) {
-          // eslint-disable-next-line no-eval
-          eval(script);
-        }
-        return globals.__devBrowser_getAISnapshot();
-      }, snapshotScript), TIMEOUTS.LONG, "ARIA snapshot timed out after 30s");
-      res.json({ success: true, snapshot });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.status(HTTP.SERVER_ERROR).json({ error: msg });
-    }
-  });
-
-  // POST /pages/:name/evaluate - evaluate JS using server's Page object
-  app.post("/pages/:name/evaluate", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const name = decodeURIComponent(req.params.name);
-    const entry = registry.get(name);
-
-    if (!entry) {
-      res.status(HTTP.NOT_FOUND).json({ error: `Page "${name}" not found` });
-      return;
-    }
-
-    try {
-      const { code } = req.body as { code: string };
-      const result = await withTimeout(entry.page.evaluate((script: string): any => {
-        try {
-          const fn = new Function(`return (${script})`);
-          const fnResult = fn();
-          if (fnResult && typeof fnResult.then === 'function') {
-            return fnResult.then((resolved: unknown): { success: boolean; result: unknown } => ({ success: true, result: resolved }));
-          }
-          return { success: true, result: fnResult };
-        } catch { void 0; /* selector: expression failed, try as statement */
-          try { const fn = new Function(script); fn(); return { success: true, result: undefined }; }
-          catch (execError: unknown) { return { success: false, error: execError instanceof Error ? execError.message : String(execError) }; }
-        }
-      }, code), TIMEOUTS.LONG, "page.evaluate() timed out after 30s");
-      res.json(result);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.status(HTTP.SERVER_ERROR).json({ success: false, error: msg });
-    }
-  });
-
-  // POST /pages/:name/resize - resize viewport using server's Page object
-  app.post("/pages/:name/resize", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const name = decodeURIComponent(req.params.name);
-    const entry = registry.get(name);
-
-    if (!entry) {
-      res.status(HTTP.NOT_FOUND).json({ error: `Page "${name}" not found` });
-      return;
-    }
-
-    try {
-      const { width, height } = req.body as { width: number; height: number };
-      if (!width || !height) {
-        res.status(HTTP.BAD_REQUEST).json({ error: "width and height are required" });
+      if (!entry) {
+        res.status(HTTP.NOT_FOUND).json({ error: `Page "${name}" not found` });
         return;
       }
-      await entry.page.setViewportSize({ width, height });
-      const viewport = entry.page.viewportSize();
-      console.log(`Resize "${name}" → ${viewport?.width}x${viewport?.height}`);
-      res.json({ success: true, width: viewport?.width, height: viewport?.height });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      res.status(HTTP.SERVER_ERROR).json({ error: msg });
+
+      try {
+        const snapshotScript = getSnapshotScript();
+        const snapshot = await withTimeout(
+          entry.page.evaluate((script: string): any => {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const globals = globalThis as any;
+            if (!globals.__devBrowser_getAISnapshot) {
+              // eslint-disable-next-line no-eval
+              eval(script);
+            }
+            return globals.__devBrowser_getAISnapshot();
+          }, snapshotScript),
+          TIMEOUTS.LONG,
+          "ARIA snapshot timed out after 30s"
+        );
+        res.json({ success: true, snapshot });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res.status(HTTP.SERVER_ERROR).json({ error: msg });
+      }
     }
-  });
+  );
+
+  // POST /pages/:name/evaluate - evaluate JS using server's Page object
+  app.post(
+    "/pages/:name/evaluate",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const name = decodeURIComponent(req.params.name);
+      const entry = registry.get(name);
+
+      if (!entry) {
+        res.status(HTTP.NOT_FOUND).json({ error: `Page "${name}" not found` });
+        return;
+      }
+
+      try {
+        const { code } = req.body as { code: string };
+        const result = await withTimeout(
+          entry.page.evaluate((script: string): any => {
+            try {
+              const fn = new Function(`return (${script})`);
+              const fnResult = fn();
+              if (fnResult && typeof fnResult.then === "function") {
+                return fnResult.then(
+                  (resolved: unknown): { success: boolean; result: unknown } => ({
+                    success: true,
+                    result: resolved,
+                  })
+                );
+              }
+              return { success: true, result: fnResult };
+            } catch {
+              void 0; /* selector: expression failed, try as statement */
+              try {
+                const fn = new Function(script);
+                fn();
+                return { success: true, result: undefined };
+              } catch (execError: unknown) {
+                return {
+                  success: false,
+                  error: execError instanceof Error ? execError.message : String(execError),
+                };
+              }
+            }
+          }, code),
+          TIMEOUTS.LONG,
+          "page.evaluate() timed out after 30s"
+        );
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res.status(HTTP.SERVER_ERROR).json({ success: false, error: msg });
+      }
+    }
+  );
+
+  // POST /pages/:name/resize - resize viewport using server's Page object
+  app.post(
+    "/pages/:name/resize",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const name = decodeURIComponent(req.params.name);
+      const entry = registry.get(name);
+
+      if (!entry) {
+        res.status(HTTP.NOT_FOUND).json({ error: `Page "${name}" not found` });
+        return;
+      }
+
+      try {
+        const { width, height } = req.body as { width: number; height: number };
+        if (!width || !height) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "width and height are required" });
+          return;
+        }
+        await entry.page.setViewportSize({ width, height });
+        const viewport = entry.page.viewportSize();
+        console.log(`Resize "${name}" → ${viewport?.width}x${viewport?.height}`);
+        res.json({ success: true, width: viewport?.width, height: viewport?.height });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res.status(HTTP.SERVER_ERROR).json({ error: msg });
+      }
+    }
+  );
 
   // POST /cookies - inject cookies into browser context via Playwright addCookies()
   // Uses context-level API which properly handles domain matching, secure flags, httpOnly
@@ -1357,37 +1608,43 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     try {
       const { cookies } = req.body as { cookies: Array<Record<string, unknown>> };
       if (!cookies || !Array.isArray(cookies) || cookies.length === 0) {
-        res.status(HTTP.BAD_REQUEST).json({ error: "cookies array is required and must not be empty" });
+        res
+          .status(HTTP.BAD_REQUEST)
+          .json({ error: "cookies array is required and must not be empty" });
         return;
       }
 
       // Convert Chrome extension cookie format to Playwright format
-      const playwrightCookies = cookies.map((cookieData: Record<string, unknown>): Record<string, unknown> => {
-        const cookie: Record<string, unknown> = {
-          name: String(cookieData.name || ""),
-          value: String(cookieData.value || ""),
-          domain: String(cookieData.domain || ""),
-          path: String(cookieData.path || "/"),
-        };
-        if (cookieData.expirationDate && Number(cookieData.expirationDate) > 0) {
-          cookie.expires = Number(cookieData.expirationDate);
+      const playwrightCookies = cookies.map(
+        (cookieData: Record<string, unknown>): Record<string, unknown> => {
+          const cookie: Record<string, unknown> = {
+            name: String(cookieData.name || ""),
+            value: String(cookieData.value || ""),
+            domain: String(cookieData.domain || ""),
+            path: String(cookieData.path || "/"),
+          };
+          if (cookieData.expirationDate && Number(cookieData.expirationDate) > 0) {
+            cookie.expires = Number(cookieData.expirationDate);
+          }
+          if (cookieData.httpOnly !== undefined) cookie.httpOnly = Boolean(cookieData.httpOnly);
+          if (cookieData.secure !== undefined) cookie.secure = Boolean(cookieData.secure);
+          if (cookieData.sameSite) {
+            // Chrome reports "no_restriction" for SameSite=None; Playwright wants "None".
+            // Unmapped no_restriction falls through to Playwright's default Lax and breaks
+            // exactly the cross-site OAuth cookies Cookie Bridge exists to carry.
+            const sameSite = String(cookieData.sameSite).toLowerCase();
+            if (sameSite === "strict") cookie.sameSite = "Strict";
+            else if (sameSite === "lax") cookie.sameSite = "Lax";
+            else if (sameSite === "none" || sameSite === "no_restriction") cookie.sameSite = "None";
+          }
+          return cookie;
         }
-        if (cookieData.httpOnly !== undefined) cookie.httpOnly = Boolean(cookieData.httpOnly);
-        if (cookieData.secure !== undefined) cookie.secure = Boolean(cookieData.secure);
-        if (cookieData.sameSite) {
-          // Chrome reports "no_restriction" for SameSite=None; Playwright wants "None".
-          // Unmapped no_restriction falls through to Playwright's default Lax and breaks
-          // exactly the cross-site OAuth cookies Cookie Bridge exists to carry.
-          const sameSite = String(cookieData.sameSite).toLowerCase();
-          if (sameSite === "strict") cookie.sameSite = "Strict";
-          else if (sameSite === "lax") cookie.sameSite = "Lax";
-          else if (sameSite === "none" || sameSite === "no_restriction") cookie.sameSite = "None";
-        }
-        return cookie;
-      });
+      );
 
       await context.addCookies(playwrightCookies as Parameters<typeof context.addCookies>[0]);
-      console.log(`Injected ${playwrightCookies.length} cookies (domains: ${[...new Set(playwrightCookies.map((cookieData: Record<string, unknown>): unknown => cookieData.domain))].join(", ")})`);
+      console.log(
+        `Injected ${playwrightCookies.length} cookies (domains: ${[...new Set(playwrightCookies.map((cookieData: Record<string, unknown>): unknown => cookieData.domain))].join(", ")})`
+      );
       res.json({ success: true, count: playwrightCookies.length });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1407,7 +1664,8 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
 
     try {
       res.json({ url: entry.page.url(), name });
-    } catch { void 0; /* navigation: page may have been closed */
+    } catch {
+      void 0; /* navigation: page may have been closed */
       registry.delete(name);
       res.status(HTTP.GONE).json({ error: `Page "${name}" was closed` });
     }
@@ -1416,7 +1674,10 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   // ── Fast-path endpoints (skip tsx) ──────────────────────────────
 
   // Helper: get page entry or 404
-  const getPageEntry = (req: Request<{ name: string }>, res: Response): { name: string; entry: PageEntry } | null => {
+  const getPageEntry = (
+    req: Request<{ name: string }>,
+    res: Response
+  ): { name: string; entry: PageEntry } | null => {
     const name = decodeURIComponent(req.params.name);
     const entry = registry.get(name);
     if (!entry) {
@@ -1427,768 +1688,1224 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   };
 
   // POST /pages/:name/goto - navigate to URL
-  app.post("/pages/:name/goto", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      let { url, cachebust } = req.body as { url: string; cachebust?: boolean };
-      if (!url) { res.status(HTTP.BAD_REQUEST).json({ error: "url is required" }); return; }
-      if (cachebust && url !== "about:blank") {
-        const sep = url.includes("?") ? "&" : "?";
-        url = `${url}${sep}v=${Date.now()}`;
-      }
+  app.post(
+    "/pages/:name/goto",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
       try {
-        await entry.page.goto(url, { waitUntil: "domcontentloaded", timeout: TIMEOUTS.LONG });
-      } catch (navigationError: unknown) {
-        // Fail fast on connection errors instead of waiting for full timeout
-        const msg = navigationError instanceof Error ? navigationError.message : String(navigationError);
-        if (msg.includes("ERR_CONNECTION_REFUSED") || msg.includes("ERR_CONNECTION_RESET") || msg.includes("ERR_NAME_NOT_RESOLVED") || msg.includes("ERR_ADDRESS_UNREACHABLE")) {
-          res.status(HTTP.BAD_GATEWAY).json({ error: msg.split("\n")[0] });
+        let { url, cachebust } = req.body as { url: string; cachebust?: boolean };
+        if (!url) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "url is required" });
           return;
         }
-        throw navigationError;
-      }
-      try { await entry.page.waitForLoadState("networkidle", { timeout: TIMEOUTS.MEDIUM }); } catch { void 0; /* best-effort: proceed if network idle times out */ }
-
-      const pageState = await entry.page.evaluate((limits: any): string => {
-        const doc = document;
-        const lines: string[] = [];
-        // Forms summary
-        doc.querySelectorAll("form").forEach((form: any): void => {
-          const id = form.id || form.getAttribute("name") || "(unnamed)";
-          const fields: string[] = [];
-          form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
-            const inp = element as HTMLInputElement;
-            const name = inp.name || inp.id || inp.placeholder || inp.type;
-            if (name && inp.type !== "hidden") fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]`);
-          });
-          if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
-        });
-        // Standalone inputs
-        const standalone: string[] = [];
-        doc.querySelectorAll("input:not(form input), select:not(form select), textarea:not(form textarea)").forEach((element: any): void => {
-          const inp = element as HTMLInputElement;
-          const name = inp.name || inp.id || inp.placeholder || inp.type;
-          if (name && inp.type !== "hidden") standalone.push(`${name}[${inp.type || element.tagName.toLowerCase()}]`);
-        });
-        if (standalone.length > 0) lines.push(`Inputs: ${standalone.slice(0, limits.maxInputs).join(", ")}`);
-        // Buttons
-        const buttons: string[] = [];
-        doc.querySelectorAll('button, input[type="submit"], [role="button"]').forEach((element: any): void => {
-          const text = (element.textContent || (element as HTMLInputElement).value || "").trim().substring(0, limits.maxText);
-          if (text && !buttons.includes(text)) buttons.push(text);
-        });
-        if (buttons.length > 0) lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
-        // Iframes
-        const iframes = doc.querySelectorAll("iframe");
-        if (iframes.length > 0) {
-          const info = Array.from(iframes).slice(0, limits.maxIframes).map((frame: any): string => {
-            const name = frame.name || frame.id || "";
-            const src = frame.src?.substring(0, limits.maxSrc) || "";
-            return name ? `${name}(${src})` : src;
-          }).filter(Boolean);
-          if (info.length > 0) lines.push(`Iframes: ${info.join(", ")}`);
+        if (cachebust && url !== "about:blank") {
+          const sep = url.includes("?") ? "&" : "?";
+          url = `${url}${sep}v=${Date.now()}`;
         }
-        // Links
-        const links: string[] = [];
-        const seen = new Set<string>();
-        doc.querySelectorAll("a[href]").forEach((element: any): void => {
-          const text = (element.textContent || "").trim().substring(0, limits.maxText);
-          const href = element.getAttribute("href") || "";
-          if (text && !seen.has(text) && href !== "#" && !href.startsWith("javascript:") && !href.startsWith("mailto:")) {
-            seen.add(text);
-            links.push(text);
+        try {
+          await entry.page.goto(url, { waitUntil: "domcontentloaded", timeout: TIMEOUTS.LONG });
+        } catch (navigationError: unknown) {
+          // Fail fast on connection errors instead of waiting for full timeout
+          const msg =
+            navigationError instanceof Error ? navigationError.message : String(navigationError);
+          if (
+            msg.includes("ERR_CONNECTION_REFUSED") ||
+            msg.includes("ERR_CONNECTION_RESET") ||
+            msg.includes("ERR_NAME_NOT_RESOLVED") ||
+            msg.includes("ERR_ADDRESS_UNREACHABLE")
+          ) {
+            res.status(HTTP.BAD_GATEWAY).json({ error: msg.split("\n")[0] });
+            return;
           }
-        });
-        if (links.length > 0) lines.push(`Links: ${links.slice(0, limits.maxLinks).join(", ")}`);
-        return lines.join("\n");
-      }, { maxText: LIMITS.MAX_TEXT_LENGTH, maxInputs: LIMITS.MAX_INPUTS, maxButtons: LIMITS.MAX_BUTTONS, maxIframes: LIMITS.MAX_IFRAMES, maxSrc: LIMITS.MAX_SRC_LENGTH, maxLinks: LIMITS.MAX_LINKS });
-      res.json({ url: entry.page.url(), title: await entry.page.title(), state: pageState });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
+          throw navigationError;
+        }
+        try {
+          await entry.page.waitForLoadState("networkidle", { timeout: TIMEOUTS.MEDIUM });
+        } catch {
+          void 0; /* best-effort: proceed if network idle times out */
+        }
+
+        const pageState = await entry.page.evaluate(
+          (limits: any): string => {
+            const doc = document;
+            const lines: string[] = [];
+            // Forms summary
+            doc.querySelectorAll("form").forEach((form: any): void => {
+              const id = form.id || form.getAttribute("name") || "(unnamed)";
+              const fields: string[] = [];
+              form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
+                const inp = element as HTMLInputElement;
+                const name = inp.name || inp.id || inp.placeholder || inp.type;
+                if (name && inp.type !== "hidden")
+                  fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]`);
+              });
+              if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
+            });
+            // Standalone inputs
+            const standalone: string[] = [];
+            doc
+              .querySelectorAll(
+                "input:not(form input), select:not(form select), textarea:not(form textarea)"
+              )
+              .forEach((element: any): void => {
+                const inp = element as HTMLInputElement;
+                const name = inp.name || inp.id || inp.placeholder || inp.type;
+                if (name && inp.type !== "hidden")
+                  standalone.push(`${name}[${inp.type || element.tagName.toLowerCase()}]`);
+              });
+            if (standalone.length > 0)
+              lines.push(`Inputs: ${standalone.slice(0, limits.maxInputs).join(", ")}`);
+            // Buttons
+            const buttons: string[] = [];
+            doc
+              .querySelectorAll('button, input[type="submit"], [role="button"]')
+              .forEach((element: any): void => {
+                const text = (element.textContent || (element as HTMLInputElement).value || "")
+                  .trim()
+                  .substring(0, limits.maxText);
+                if (text && !buttons.includes(text)) buttons.push(text);
+              });
+            if (buttons.length > 0)
+              lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
+            // Iframes
+            const iframes = doc.querySelectorAll("iframe");
+            if (iframes.length > 0) {
+              const info = Array.from(iframes)
+                .slice(0, limits.maxIframes)
+                .map((frame: any): string => {
+                  const name = frame.name || frame.id || "";
+                  const src = frame.src?.substring(0, limits.maxSrc) || "";
+                  return name ? `${name}(${src})` : src;
+                })
+                .filter(Boolean);
+              if (info.length > 0) lines.push(`Iframes: ${info.join(", ")}`);
+            }
+            // Links
+            const links: string[] = [];
+            const seen = new Set<string>();
+            doc.querySelectorAll("a[href]").forEach((element: any): void => {
+              const text = (element.textContent || "").trim().substring(0, limits.maxText);
+              const href = element.getAttribute("href") || "";
+              if (
+                text &&
+                !seen.has(text) &&
+                href !== "#" &&
+                !href.startsWith("javascript:") &&
+                !href.startsWith("mailto:")
+              ) {
+                seen.add(text);
+                links.push(text);
+              }
+            });
+            if (links.length > 0)
+              lines.push(`Links: ${links.slice(0, limits.maxLinks).join(", ")}`);
+            return lines.join("\n");
+          },
+          {
+            maxText: LIMITS.MAX_TEXT_LENGTH,
+            maxInputs: LIMITS.MAX_INPUTS,
+            maxButtons: LIMITS.MAX_BUTTONS,
+            maxIframes: LIMITS.MAX_IFRAMES,
+            maxSrc: LIMITS.MAX_SRC_LENGTH,
+            maxLinks: LIMITS.MAX_LINKS,
+          }
+        );
+        res.json({ url: entry.page.url(), title: await entry.page.title(), state: pageState });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
+      }
     }
-  });
+  );
 
   // POST /pages/:name/click - click element by text, ARIA ref, or CSS selector
-  app.post("/pages/:name/click", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { target, force } = req.body as { target: string; force?: boolean };
-      if (!target) { res.status(HTTP.BAD_REQUEST).json({ error: "target is required" }); return; }
-
-      let clickedType = "";
-      let clicked = false;
-
-      // Force click helper - dispatches JS events directly (bypasses actionability)
-      const forceClickHandle = async (handle: import("playwright").ElementHandle): Promise<void> => {
-        await handle.evaluate((node: any): void => {
-          node.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-          node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-          node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-          if (typeof node.click === 'function') node.click();
-        });
-      };
-
-      // ARIA ref click (e.g., e1, e5, e123) — uses server-side page object, no connectOverCDP
-      if (/^e\d+$/.test(target)) {
-        const elementHandle = await entry.page.evaluateHandle((refId: string): any => {
-          const globals = globalThis as any;
-          const refs = globals.__devBrowserRefs;
-          if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
-          const element = refs[refId];
-          if (!element) throw new Error(`Ref "${refId}" not found. Available: ${Object.keys(refs).join(", ")}`);
-          return element;
-        }, target);
-        const element = elementHandle.asElement();
-        if (!element) {
-          await elementHandle.dispose();
-          res.status(HTTP.NOT_FOUND).json({ error: `Ref '${target}' did not resolve to an element. Run 'aria' to refresh.` });
+  app.post(
+    "/pages/:name/click",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { target, force } = req.body as { target: string; force?: boolean };
+        if (!target) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "target is required" });
           return;
         }
-        if (force) {
-          await forceClickHandle(element);
-        } else {
-          await element.click();
+
+        let clickedType = "";
+        let clicked = false;
+
+        // Force click helper - dispatches JS events directly (bypasses actionability)
+        const forceClickHandle = async (
+          handle: import("playwright").ElementHandle
+        ): Promise<void> => {
+          await handle.evaluate((node: any): void => {
+            node.dispatchEvent(
+              new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window })
+            );
+            node.dispatchEvent(
+              new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window })
+            );
+            node.dispatchEvent(
+              new MouseEvent("click", { bubbles: true, cancelable: true, view: window })
+            );
+            if (typeof node.click === "function") node.click();
+          });
+        };
+
+        // ARIA ref click (e.g., e1, e5, e123) — uses server-side page object, no connectOverCDP
+        if (/^e\d+$/.test(target)) {
+          const elementHandle = await entry.page.evaluateHandle((refId: string): any => {
+            const globals = globalThis as any;
+            const refs = globals.__devBrowserRefs;
+            if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
+            const element = refs[refId];
+            if (!element)
+              throw new Error(
+                `Ref "${refId}" not found. Available: ${Object.keys(refs).join(", ")}`
+              );
+            return element;
+          }, target);
+          const element = elementHandle.asElement();
+          if (!element) {
+            await elementHandle.dispose();
+            res
+              .status(HTTP.NOT_FOUND)
+              .json({
+                error: `Ref '${target}' did not resolve to an element. Run 'aria' to refresh.`,
+              });
+            return;
+          }
+          if (force) {
+            await forceClickHandle(element);
+          } else {
+            await element.click();
+          }
+          await elementHandle.dispose();
+          clickedType = "ref";
+          clicked = true;
+          // Wait for navigation/load
+          try {
+            await entry.page.waitForLoadState("domcontentloaded", { timeout: TIMEOUTS.SHORT });
+          } catch {
+            void 0; /* best-effort: proceed if load state times out */
+          }
+          const clickState = await entry.page.evaluate(
+            (limits: any): string => {
+              const doc = document;
+              const lines: string[] = [];
+              doc.querySelectorAll("form").forEach((form: any): void => {
+                const id = form.id || form.getAttribute("name") || "(unnamed)";
+                const fields: string[] = [];
+                form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
+                  const inp = element as HTMLInputElement;
+                  const name = inp.name || inp.id || inp.placeholder || inp.type;
+                  if (name && inp.type !== "hidden")
+                    fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]`);
+                });
+                if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
+              });
+              const buttons: string[] = [];
+              doc
+                .querySelectorAll('button, input[type="submit"], [role="button"]')
+                .forEach((element: any): void => {
+                  const text = (element.textContent || (element as HTMLInputElement).value || "")
+                    .trim()
+                    .substring(0, limits.maxText);
+                  if (text && !buttons.includes(text)) buttons.push(text);
+                });
+              if (buttons.length > 0)
+                lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
+              return lines.join("\n");
+            },
+            { maxText: LIMITS.MAX_TEXT_LENGTH, maxButtons: LIMITS.MAX_BUTTONS }
+          );
+          res.json({
+            clicked: target,
+            type: clickedType,
+            url: entry.page.url(),
+            title: await entry.page.title(),
+            state: clickState,
+          });
+          return;
         }
-        await elementHandle.dispose();
-        clickedType = "ref";
-        clicked = true;
-        // Wait for navigation/load
-        try { await entry.page.waitForLoadState("domcontentloaded", { timeout: TIMEOUTS.SHORT }); } catch { void 0; /* best-effort: proceed if load state times out */ }
-        const clickState = await entry.page.evaluate((limits: any): string => {
-          const doc = document;
-          const lines: string[] = [];
-          doc.querySelectorAll("form").forEach((form: any): void => {
-            const id = form.id || form.getAttribute("name") || "(unnamed)";
-            const fields: string[] = [];
-            form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
-              const inp = element as HTMLInputElement;
-              const name = inp.name || inp.id || inp.placeholder || inp.type;
-              if (name && inp.type !== "hidden") fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]`);
+
+        // Human mouse movement helper for stealth mode
+        const stealthMoveToLocator = async (
+          locator: import("playwright").Locator
+        ): Promise<void> => {
+          if (browserMode !== "stealth") return;
+          try {
+            const center = await getElementCenter(locator);
+            await humanMouseMove(entry.page, center.x, center.y);
+            await new Promise<void>((resolve: () => void): void => {
+              setTimeout(resolve, LIMITS.MOUSE_IDLE + Math.random() * LIMITS.MOUSE_JITTER);
             });
-            if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
-          });
-          const buttons: string[] = [];
-          doc.querySelectorAll('button, input[type="submit"], [role="button"]').forEach((element: any): void => {
-            const text = (element.textContent || (element as HTMLInputElement).value || "").trim().substring(0, limits.maxText);
-            if (text && !buttons.includes(text)) buttons.push(text);
-          });
-          if (buttons.length > 0) lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
-          return lines.join("\n");
-        }, { maxText: LIMITS.MAX_TEXT_LENGTH, maxButtons: LIMITS.MAX_BUTTONS });
-        res.json({ clicked: target, type: clickedType, url: entry.page.url(), title: await entry.page.title(), state: clickState });
-        return;
-      }
+          } catch {
+            void 0; /* best-effort: element may not be visible yet */
+          }
+        };
 
-      // Human mouse movement helper for stealth mode
-      const stealthMoveToLocator = async (locator: import("playwright").Locator): Promise<void> => {
-        if (browserMode !== "stealth") return;
-        try {
-          const center = await getElementCenter(locator);
-          await humanMouseMove(entry.page, center.x, center.y);
-          await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, LIMITS.MOUSE_IDLE + Math.random() * LIMITS.MOUSE_JITTER); });
-        } catch { void 0; /* best-effort: element may not be visible yet */ }
-      };
-
-      // A target that can only be a CSS/Playwright selector ("#ean-cancel", ".btn",
-      // "[data-x]", "css=…") goes straight to the selector click. Walking it through
-      // the role/frame/iframe chain first cost ~10s of timeouts before the real click,
-      // which outlived the CLI's reply window: the caller was told "Clicked" while the
-      // click had not happened yet (asrowerowy-system #181).
-      // Selector FIRST, not selector ONLY: a label such as "#1 item" or ".NET" also starts this
-      // way, so a failed selector click falls through to the name-based strategies below.
-      const looksLikeSelector = /^[#.[]|^(css|xpath|text|id|data-testid)=|^\/\//.test(target);
-      if (looksLikeSelector) {
-        try { const loc = entry.page.locator(target).first(); await stealthMoveToLocator(loc); await loc.click({ timeout: TIMEOUTS.SHORT }); clickedType = "selector"; clicked = true; } catch { void 0; /* not a clickable selector: try it as an accessible name */ }
-      }
-      // Try button role — exact accessible name first. Playwright's default name match is a
-      // case-insensitive substring, so "Anuluj" also matches "Anuluj zlecenie", the locator
-      // resolves to two elements, strict mode throws, and the intended button is never clicked.
-      if (!clicked) { try { const loc = entry.page.getByRole("button", { name: target, exact: true }); await stealthMoveToLocator(loc); await loc.click({ timeout: TIMEOUTS.NAVIGATION }); clickedType = "button"; clicked = true; } catch { void 0; /* selector: try next matching strategy */ } }
-      if (!clicked) { try { const loc = entry.page.getByRole("button", { name: target }); await stealthMoveToLocator(loc); await loc.click({ timeout: TIMEOUTS.NAVIGATION }); clickedType = "button"; clicked = true; } catch { void 0; /* selector: try next matching strategy */ } }
-      // Try link role
-      if (!clicked) { try { const loc = entry.page.getByRole("link", { name: target, exact: true }); await stealthMoveToLocator(loc); await loc.click({ timeout: TIMEOUTS.NAVIGATION }); clickedType = "link"; clicked = true; } catch { void 0; /* selector: try next matching strategy */ } }
-      if (!clicked) { try { const loc = entry.page.getByRole("link", { name: target }); await stealthMoveToLocator(loc); await loc.click({ timeout: TIMEOUTS.NAVIGATION }); clickedType = "link"; clicked = true; } catch { void 0; /* selector: try next matching strategy */ } }
-      // Try child frames (the main frame was already searched above)
-      if (!clicked) {
-        for (const frame of entry.page.frames()) {
-          if (clicked) break;
-          if (frame === entry.page.mainFrame()) continue;
-          try { const loc = frame.getByRole("button", { name: target }); await loc.click({ timeout: TIMEOUTS.SETTLE }); clickedType = "button (frame)"; clicked = true; } catch { void 0; /* selector: try next matching strategy */
-            try { const loc = frame.getByRole("link", { name: target }); await loc.click({ timeout: TIMEOUTS.SETTLE }); clickedType = "link (frame)"; clicked = true; } catch { void 0; /* selector: try next matching strategy */ }
+        // A target that can only be a CSS/Playwright selector ("#ean-cancel", ".btn",
+        // "[data-x]", "css=…") goes straight to the selector click. Walking it through
+        // the role/frame/iframe chain first cost ~10s of timeouts before the real click,
+        // which outlived the CLI's reply window: the caller was told "Clicked" while the
+        // click had not happened yet (asrowerowy-system #181).
+        // Selector FIRST, not selector ONLY: a label such as "#1 item" or ".NET" also starts this
+        // way, so a failed selector click falls through to the name-based strategies below.
+        const looksLikeSelector = /^[#.[]|^(css|xpath|text|id|data-testid)=|^\/\//.test(target);
+        if (looksLikeSelector) {
+          try {
+            const loc = entry.page.locator(target).first();
+            await stealthMoveToLocator(loc);
+            await loc.click({ timeout: TIMEOUTS.SHORT });
+            clickedType = "selector";
+            clicked = true;
+          } catch {
+            void 0; /* not a clickable selector: try it as an accessible name */
           }
         }
-      }
-      // Iframe coordinate-based click fallback (for reCAPTCHA/Turnstile checkboxes)
-      if (!clicked) {
-        try {
-          // Find iframes that contain matching text
+        // Try button role — exact accessible name first. Playwright's default name match is a
+        // case-insensitive substring, so "Anuluj" also matches "Anuluj zlecenie", the locator
+        // resolves to two elements, strict mode throws, and the intended button is never clicked.
+        if (!clicked) {
+          try {
+            const loc = entry.page.getByRole("button", { name: target, exact: true });
+            await stealthMoveToLocator(loc);
+            await loc.click({ timeout: TIMEOUTS.NAVIGATION });
+            clickedType = "button";
+            clicked = true;
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+        if (!clicked) {
+          try {
+            const loc = entry.page.getByRole("button", { name: target });
+            await stealthMoveToLocator(loc);
+            await loc.click({ timeout: TIMEOUTS.NAVIGATION });
+            clickedType = "button";
+            clicked = true;
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+        // Try link role
+        if (!clicked) {
+          try {
+            const loc = entry.page.getByRole("link", { name: target, exact: true });
+            await stealthMoveToLocator(loc);
+            await loc.click({ timeout: TIMEOUTS.NAVIGATION });
+            clickedType = "link";
+            clicked = true;
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+        if (!clicked) {
+          try {
+            const loc = entry.page.getByRole("link", { name: target });
+            await stealthMoveToLocator(loc);
+            await loc.click({ timeout: TIMEOUTS.NAVIGATION });
+            clickedType = "link";
+            clicked = true;
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+        // Try child frames (the main frame was already searched above)
+        if (!clicked) {
           for (const frame of entry.page.frames()) {
             if (clicked) break;
+            if (frame === entry.page.mainFrame()) continue;
             try {
-              const hasText = await frame.locator(`text=${target}`).count();
-              if (hasText > 0) {
-                // Get the iframe element's bounding box from the parent page
-                const frameUrl = frame.url();
-                const iframeLoc = entry.page.locator(`iframe[src*="${new URL(frameUrl).hostname}"]`).first();
-                const iframeBox = await Promise.race([
-                  iframeLoc.boundingBox(),
-                  new Promise<null>((resolve: (value: null) => void): void => { setTimeout((): void => { resolve(null); }, TIMEOUTS.SETTLE); }),
-                ]);
-                if (iframeBox) {
-                  // Click near the checkbox area (typically ~28px from left, center vertically, capped at 28px from top)
-                  const clickX = iframeBox.x + LIMITS.CAPTCHA_OFFSET;
-                  const clickY = iframeBox.y + Math.min(iframeBox.height / 2, LIMITS.CAPTCHA_OFFSET);
-                  if (browserMode === "stealth") {
-                    await humanMouseMove(entry.page, clickX, clickY);
-                    await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, LIMITS.MOUSE_IDLE + Math.random() * LIMITS.MOUSE_JITTER); });
-                  }
-                  await entry.page.mouse.click(clickX, clickY);
-                  clickedType = "iframe-coordinates";
-                  clicked = true;
-                }
+              const loc = frame.getByRole("button", { name: target });
+              await loc.click({ timeout: TIMEOUTS.SETTLE });
+              clickedType = "button (frame)";
+              clicked = true;
+            } catch {
+              void 0; /* selector: try next matching strategy */
+              try {
+                const loc = frame.getByRole("link", { name: target });
+                await loc.click({ timeout: TIMEOUTS.SETTLE });
+                clickedType = "link (frame)";
+                clicked = true;
+              } catch {
+                void 0; /* selector: try next matching strategy */
               }
-            } catch { void 0; /* best-effort: frame may be detached */ }
+            }
           }
-        } catch { void 0; /* best-effort: iframe coordinate click failed */ }
-      }
-      // CSS selector fallback
-      if (!clicked) { const loc = entry.page.locator(target).first(); await stealthMoveToLocator(loc); await loc.click({ timeout: TIMEOUTS.SHORT }); clickedType = "selector"; }
+        }
+        // Iframe coordinate-based click fallback (for reCAPTCHA/Turnstile checkboxes)
+        if (!clicked) {
+          try {
+            // Find iframes that contain matching text
+            for (const frame of entry.page.frames()) {
+              if (clicked) break;
+              try {
+                const hasText = await frame.locator(`text=${target}`).count();
+                if (hasText > 0) {
+                  // Get the iframe element's bounding box from the parent page
+                  const frameUrl = frame.url();
+                  const iframeLoc = entry.page
+                    .locator(`iframe[src*="${new URL(frameUrl).hostname}"]`)
+                    .first();
+                  const iframeBox = await Promise.race([
+                    iframeLoc.boundingBox(),
+                    new Promise<null>((resolve: (value: null) => void): void => {
+                      setTimeout((): void => {
+                        resolve(null);
+                      }, TIMEOUTS.SETTLE);
+                    }),
+                  ]);
+                  if (iframeBox) {
+                    // Click near the checkbox area (typically ~28px from left, center vertically, capped at 28px from top)
+                    const clickX = iframeBox.x + LIMITS.CAPTCHA_OFFSET;
+                    const clickY =
+                      iframeBox.y + Math.min(iframeBox.height / 2, LIMITS.CAPTCHA_OFFSET);
+                    if (browserMode === "stealth") {
+                      await humanMouseMove(entry.page, clickX, clickY);
+                      await new Promise<void>((resolve: () => void): void => {
+                        setTimeout(
+                          resolve,
+                          LIMITS.MOUSE_IDLE + Math.random() * LIMITS.MOUSE_JITTER
+                        );
+                      });
+                    }
+                    await entry.page.mouse.click(clickX, clickY);
+                    clickedType = "iframe-coordinates";
+                    clicked = true;
+                  }
+                }
+              } catch {
+                void 0; /* best-effort: frame may be detached */
+              }
+            }
+          } catch {
+            void 0; /* best-effort: iframe coordinate click failed */
+          }
+        }
+        // CSS selector fallback
+        if (!clicked) {
+          const loc = entry.page.locator(target).first();
+          await stealthMoveToLocator(loc);
+          await loc.click({ timeout: TIMEOUTS.SHORT });
+          clickedType = "selector";
+        }
 
-      try { await entry.page.waitForLoadState("domcontentloaded", { timeout: TIMEOUTS.SHORT }); } catch { void 0; /* best-effort: proceed if load state times out */ }
-      const clickState = await entry.page.evaluate((limits: any): string => {
-        const doc = document;
-        const lines: string[] = [];
-        doc.querySelectorAll("form").forEach((form: any): void => {
-          const id = form.id || form.getAttribute("name") || "(unnamed)";
-          const fields: string[] = [];
-          form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
-            const inp = element as HTMLInputElement;
-            const name = inp.name || inp.id || inp.placeholder || inp.type;
-            if (name && inp.type !== "hidden") fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]`);
-          });
-          if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
+        try {
+          await entry.page.waitForLoadState("domcontentloaded", { timeout: TIMEOUTS.SHORT });
+        } catch {
+          void 0; /* best-effort: proceed if load state times out */
+        }
+        const clickState = await entry.page.evaluate(
+          (limits: any): string => {
+            const doc = document;
+            const lines: string[] = [];
+            doc.querySelectorAll("form").forEach((form: any): void => {
+              const id = form.id || form.getAttribute("name") || "(unnamed)";
+              const fields: string[] = [];
+              form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
+                const inp = element as HTMLInputElement;
+                const name = inp.name || inp.id || inp.placeholder || inp.type;
+                if (name && inp.type !== "hidden")
+                  fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]`);
+              });
+              if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
+            });
+            const buttons: string[] = [];
+            doc
+              .querySelectorAll('button, input[type="submit"], [role="button"]')
+              .forEach((element: any): void => {
+                const text = (element.textContent || (element as HTMLInputElement).value || "")
+                  .trim()
+                  .substring(0, limits.maxText);
+                if (text && !buttons.includes(text)) buttons.push(text);
+              });
+            if (buttons.length > 0)
+              lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
+            return lines.join("\n");
+          },
+          { maxText: LIMITS.MAX_TEXT_LENGTH, maxButtons: LIMITS.MAX_BUTTONS }
+        );
+        res.json({
+          clicked: target,
+          type: clickedType,
+          url: entry.page.url(),
+          title: await entry.page.title(),
+          state: clickState,
         });
-        const buttons: string[] = [];
-        doc.querySelectorAll('button, input[type="submit"], [role="button"]').forEach((element: any): void => {
-          const text = (element.textContent || (element as HTMLInputElement).value || "").trim().substring(0, limits.maxText);
-          if (text && !buttons.includes(text)) buttons.push(text);
-        });
-        if (buttons.length > 0) lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
-        return lines.join("\n");
-      }, { maxText: LIMITS.MAX_TEXT_LENGTH, maxButtons: LIMITS.MAX_BUTTONS });
-      res.json({ clicked: target, type: clickedType, url: entry.page.url(), title: await entry.page.title(), state: clickState });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
+      }
     }
-  });
+  );
 
   // POST /pages/:name/mouse-click - click at viewport coordinates (for iframe content like CAPTCHAs)
-  app.post("/pages/:name/mouse-click", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { x, y } = req.body as { x: number; y: number };
-      if (typeof x !== "number" || typeof y !== "number") { res.status(HTTP.BAD_REQUEST).json({ error: "x and y coordinates are required" }); return; }
-      if (browserMode === "stealth") {
-        await humanMouseMove(entry.page, x, y);
-        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, LIMITS.MOUSE_IDLE + Math.random() * LIMITS.MOUSE_JITTER); });
+  app.post(
+    "/pages/:name/mouse-click",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { x, y } = req.body as { x: number; y: number };
+        if (typeof x !== "number" || typeof y !== "number") {
+          res.status(HTTP.BAD_REQUEST).json({ error: "x and y coordinates are required" });
+          return;
+        }
+        if (browserMode === "stealth") {
+          await humanMouseMove(entry.page, x, y);
+          await new Promise<void>((resolve: () => void): void => {
+            setTimeout(resolve, LIMITS.MOUSE_IDLE + Math.random() * LIMITS.MOUSE_JITTER);
+          });
+        }
+        await entry.page.mouse.click(x, y);
+        res.json({ clicked: { x, y }, url: entry.page.url() });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
       }
-      await entry.page.mouse.click(x, y);
-      res.json({ clicked: { x, y }, url: entry.page.url() });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  );
 
   // POST /pages/:name/fill - fill form field by name/id/label/selector/ARIA ref
-  app.post("/pages/:name/fill", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { target, value } = req.body as { target: string; value: string };
-      if (!target || value === undefined) { res.status(HTTP.BAD_REQUEST).json({ error: "target and value are required" }); return; }
-
-      let filled = false;
-      let filledWith = "";
-
-      // ARIA ref fill (e.g., e1, e5) — uses server-side page object, no connectOverCDP
-      if (/^e\d+$/.test(target)) {
-        const elementHandle = await entry.page.evaluateHandle((refId: string): any => {
-          const globals = globalThis as any;
-          const refs = globals.__devBrowserRefs;
-          if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
-          const element = refs[refId];
-          if (!element) throw new Error(`Ref "${refId}" not found. Available: ${Object.keys(refs).join(", ")}`);
-          return element;
-        }, target);
-        const element = elementHandle.asElement();
-        if (!element) {
-          await elementHandle.dispose();
-          res.status(HTTP.NOT_FOUND).json({ error: `Ref '${target}' did not resolve to an element. Run 'aria' to refresh.` });
+  app.post(
+    "/pages/:name/fill",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { target, value } = req.body as { target: string; value: string };
+        if (!target || value === undefined) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "target and value are required" });
           return;
         }
-        // Determine element type and fill appropriately
-        const tagInfo = await element.evaluate((node: any): { tag: string; type: string; isContentEditable: boolean } => ({
-          tag: node.tagName.toLowerCase(),
-          type: node.type?.toLowerCase() || "",
-          isContentEditable: node.isContentEditable,
-        }));
-        if (tagInfo.tag === "select") {
-          await element.evaluate((node: any, val: string): void => {
-            // Try by value first, then by visible text
-            const byValue: any = Array.from(node.options).find((option: any): boolean => option.value === val);
-            const byText: any = Array.from(node.options).find((option: any): boolean => option.textContent?.trim() === val);
-            const option: any = byValue || byText;
-            if (option) { node.value = option.value; node.dispatchEvent(new Event('change', { bubbles: true })); }
-          }, value);
-          filledWith = "ref (select)";
-        } else if (tagInfo.type === "checkbox" || tagInfo.type === "radio") {
-          const shouldCheck = value === "true" || value === "1" || value === "on" || value === "yes";
-          await element.evaluate((node: any, check: boolean): void => {
-            if (node.checked !== check) { node.click(); }
-          }, shouldCheck);
-          filledWith = `ref (${tagInfo.type})`;
-        } else if (tagInfo.type === "range") {
-          // A range ignores typed characters, and clicking one lands on the
-          // track — at the element centre, i.e. the midpoint of min..max.
-          // The text path below therefore used to set every slider to its
-          // midpoint and still report success: `fill e52=50` on a 20..250
-          // range produced 135. Set the value and fire the events the page
-          // listens for, exactly as the select branch does.
-          await element.evaluate((node: any, val: string): void => {
-            node.value = val;
-            node.dispatchEvent(new Event('input', { bubbles: true }));
-            node.dispatchEvent(new Event('change', { bubbles: true }));
-          }, value);
-          filledWith = "ref (range)";
-        } else {
-          // Text input / textarea / contenteditable
-          await element.click();
-          await element.evaluate((node: any): void => { node.value = ""; node.dispatchEvent(new Event('input', { bubbles: true })); });
-          await element.type(value);
-          filledWith = "ref (type)";
-        }
-        await elementHandle.dispose();
-        filled = true;
-        const fillState = await entry.page.evaluate((limits: any): string => {
-          const doc = document;
-          const lines: string[] = [];
-          doc.querySelectorAll("form").forEach((form: any): void => {
-            const id = form.id || form.getAttribute("name") || "(unnamed)";
-            const fields: string[] = [];
-            form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
-              const inp = element as HTMLInputElement;
-              const name = inp.name || inp.id || inp.placeholder || inp.type;
-              if (name && inp.type !== "hidden") {
-                // Never echo a password field's actual value — it may be a live
-                // credential that was substituted from credstore and never
-                // appeared in the command itself, only reached this transcript
-                // via this echo (reported 2026-08-21, msg#1608).
-                const val = inp.value ? (inp.type === "password" ? ` ="***"` : ` ="${inp.value.substring(0, limits.maxValue)}"`) : "";
-                fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]${val}`);
+
+        let filled = false;
+        let filledWith = "";
+
+        // ARIA ref fill (e.g., e1, e5) — uses server-side page object, no connectOverCDP
+        if (/^e\d+$/.test(target)) {
+          const elementHandle = await entry.page.evaluateHandle((refId: string): any => {
+            const globals = globalThis as any;
+            const refs = globals.__devBrowserRefs;
+            if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
+            const element = refs[refId];
+            if (!element)
+              throw new Error(
+                `Ref "${refId}" not found. Available: ${Object.keys(refs).join(", ")}`
+              );
+            return element;
+          }, target);
+          const element = elementHandle.asElement();
+          if (!element) {
+            await elementHandle.dispose();
+            res
+              .status(HTTP.NOT_FOUND)
+              .json({
+                error: `Ref '${target}' did not resolve to an element. Run 'aria' to refresh.`,
+              });
+            return;
+          }
+          // Determine element type and fill appropriately
+          const tagInfo = await element.evaluate(
+            (node: any): { tag: string; type: string; isContentEditable: boolean } => ({
+              tag: node.tagName.toLowerCase(),
+              type: node.type?.toLowerCase() || "",
+              isContentEditable: node.isContentEditable,
+            })
+          );
+          if (tagInfo.tag === "select") {
+            await element.evaluate((node: any, val: string): void => {
+              // Try by value first, then by visible text
+              const byValue: any = Array.from(node.options).find(
+                (option: any): boolean => option.value === val
+              );
+              const byText: any = Array.from(node.options).find(
+                (option: any): boolean => option.textContent?.trim() === val
+              );
+              const option: any = byValue || byText;
+              if (option) {
+                node.value = option.value;
+                node.dispatchEvent(new Event("change", { bubbles: true }));
               }
+            }, value);
+            filledWith = "ref (select)";
+          } else if (tagInfo.type === "checkbox" || tagInfo.type === "radio") {
+            const shouldCheck =
+              value === "true" || value === "1" || value === "on" || value === "yes";
+            await element.evaluate((node: any, check: boolean): void => {
+              if (node.checked !== check) {
+                node.click();
+              }
+            }, shouldCheck);
+            filledWith = `ref (${tagInfo.type})`;
+          } else if (tagInfo.type === "range") {
+            // A range ignores typed characters, and clicking one lands on the
+            // track — at the element centre, i.e. the midpoint of min..max.
+            // The text path below therefore used to set every slider to its
+            // midpoint and still report success: `fill e52=50` on a 20..250
+            // range produced 135. Set the value and fire the events the page
+            // listens for, exactly as the select branch does.
+            await element.evaluate((node: any, val: string): void => {
+              node.value = val;
+              node.dispatchEvent(new Event("input", { bubbles: true }));
+              node.dispatchEvent(new Event("change", { bubbles: true }));
+            }, value);
+            filledWith = "ref (range)";
+          } else {
+            // Text input / textarea / contenteditable
+            await element.click();
+            await element.evaluate((node: any): void => {
+              node.value = "";
+              node.dispatchEvent(new Event("input", { bubbles: true }));
             });
-            if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
-          });
-          const buttons: string[] = [];
-          doc.querySelectorAll('button, input[type="submit"], [role="button"]').forEach((element: any): void => {
-            const text = (element.textContent || (element as HTMLInputElement).value || "").trim().substring(0, limits.maxText);
-            if (text && !buttons.includes(text)) buttons.push(text);
-          });
-          if (buttons.length > 0) lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
-          return lines.join("\n");
-        }, { maxText: LIMITS.MAX_TEXT_LENGTH, maxButtons: LIMITS.MAX_BUTTONS, maxValue: LIMITS.MAX_VALUE_LENGTH });
-        res.json({ filled: target, value, selector: filledWith, state: fillState });
-        return;
-      }
-
-      // Human mouse movement helper for stealth mode
-      const stealthMoveToElement = async (locator: import("playwright").Locator): Promise<void> => {
-        if (browserMode !== "stealth") return;
-        try {
-          const center = await getElementCenter(locator);
-          await humanMouseMove(entry.page, center.x, center.y);
-          await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, LIMITS.MOUSE_IDLE + Math.random() * LIMITS.MOUSE_JITTER); });
-        } catch { void 0; /* best-effort: element may not be visible */ }
-      };
-
-      const resolved = await resolveField(entry.page, target);
-      if (!resolved) { res.status(HTTP.NOT_FOUND).json({ error: `Field '${target}' not found` }); return; }
-      await stealthMoveToElement(resolved.locator);
-      const action = await smartFill(resolved, value);
-      filledWith = `${resolved.matchedBy} (${action})`; filled = true;
-
-      // Include current form values in response
-      const fillState = await entry.page.evaluate((limits: any): string => {
-        const doc = document;
-        const lines: string[] = [];
-        doc.querySelectorAll("form").forEach((form: any): void => {
-          const id = form.id || form.getAttribute("name") || "(unnamed)";
-          const fields: string[] = [];
-          form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
-            const inp = element as HTMLInputElement;
-            const name = inp.name || inp.id || inp.placeholder || inp.type;
-            if (name && inp.type !== "hidden") {
-              // Never echo a password field's actual value (see the other fill
-              // handler above for why — msg#1608).
-              const val = inp.value ? (inp.type === "password" ? ` ="***"` : ` ="${inp.value.substring(0, limits.maxValue)}"`) : "";
-              fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]${val}`);
+            await element.type(value);
+            filledWith = "ref (type)";
+          }
+          await elementHandle.dispose();
+          filled = true;
+          const fillState = await entry.page.evaluate(
+            (limits: any): string => {
+              const doc = document;
+              const lines: string[] = [];
+              doc.querySelectorAll("form").forEach((form: any): void => {
+                const id = form.id || form.getAttribute("name") || "(unnamed)";
+                const fields: string[] = [];
+                form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
+                  const inp = element as HTMLInputElement;
+                  const name = inp.name || inp.id || inp.placeholder || inp.type;
+                  if (name && inp.type !== "hidden") {
+                    // Never echo a password field's actual value — it may be a live
+                    // credential that was substituted from credstore and never
+                    // appeared in the command itself, only reached this transcript
+                    // via this echo (reported 2026-08-21, msg#1608).
+                    const val = inp.value
+                      ? inp.type === "password"
+                        ? ` ="***"`
+                        : ` ="${inp.value.substring(0, limits.maxValue)}"`
+                      : "";
+                    fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]${val}`);
+                  }
+                });
+                if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
+              });
+              const buttons: string[] = [];
+              doc
+                .querySelectorAll('button, input[type="submit"], [role="button"]')
+                .forEach((element: any): void => {
+                  const text = (element.textContent || (element as HTMLInputElement).value || "")
+                    .trim()
+                    .substring(0, limits.maxText);
+                  if (text && !buttons.includes(text)) buttons.push(text);
+                });
+              if (buttons.length > 0)
+                lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
+              return lines.join("\n");
+            },
+            {
+              maxText: LIMITS.MAX_TEXT_LENGTH,
+              maxButtons: LIMITS.MAX_BUTTONS,
+              maxValue: LIMITS.MAX_VALUE_LENGTH,
             }
-          });
-          if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
-        });
-        const buttons: string[] = [];
-        doc.querySelectorAll('button, input[type="submit"], [role="button"]').forEach((element: any): void => {
-          const text = (element.textContent || (element as HTMLInputElement).value || "").trim().substring(0, limits.maxText);
-          if (text && !buttons.includes(text)) buttons.push(text);
-        });
-        if (buttons.length > 0) lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
-        return lines.join("\n");
-      }, { maxText: LIMITS.MAX_TEXT_LENGTH, maxButtons: LIMITS.MAX_BUTTONS, maxValue: LIMITS.MAX_VALUE_LENGTH });
-      res.json({ filled: target, value, selector: filledWith, state: fillState });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
+          );
+          res.json({ filled: target, value, selector: filledWith, state: fillState });
+          return;
+        }
+
+        // Human mouse movement helper for stealth mode
+        const stealthMoveToElement = async (
+          locator: import("playwright").Locator
+        ): Promise<void> => {
+          if (browserMode !== "stealth") return;
+          try {
+            const center = await getElementCenter(locator);
+            await humanMouseMove(entry.page, center.x, center.y);
+            await new Promise<void>((resolve: () => void): void => {
+              setTimeout(resolve, LIMITS.MOUSE_IDLE + Math.random() * LIMITS.MOUSE_JITTER);
+            });
+          } catch {
+            void 0; /* best-effort: element may not be visible */
+          }
+        };
+
+        const resolved = await resolveField(entry.page, target);
+        if (!resolved) {
+          res.status(HTTP.NOT_FOUND).json({ error: `Field '${target}' not found` });
+          return;
+        }
+        await stealthMoveToElement(resolved.locator);
+        const action = await smartFill(resolved, value);
+        filledWith = `${resolved.matchedBy} (${action})`;
+        filled = true;
+
+        // Include current form values in response
+        const fillState = await entry.page.evaluate(
+          (limits: any): string => {
+            const doc = document;
+            const lines: string[] = [];
+            doc.querySelectorAll("form").forEach((form: any): void => {
+              const id = form.id || form.getAttribute("name") || "(unnamed)";
+              const fields: string[] = [];
+              form.querySelectorAll("input, select, textarea").forEach((element: any): void => {
+                const inp = element as HTMLInputElement;
+                const name = inp.name || inp.id || inp.placeholder || inp.type;
+                if (name && inp.type !== "hidden") {
+                  // Never echo a password field's actual value (see the other fill
+                  // handler above for why — msg#1608).
+                  const val = inp.value
+                    ? inp.type === "password"
+                      ? ` ="***"`
+                      : ` ="${inp.value.substring(0, limits.maxValue)}"`
+                    : "";
+                  fields.push(`${name}[${inp.type || element.tagName.toLowerCase()}]${val}`);
+                }
+              });
+              if (fields.length > 0) lines.push(`Form #${id}: ${fields.join(", ")}`);
+            });
+            const buttons: string[] = [];
+            doc
+              .querySelectorAll('button, input[type="submit"], [role="button"]')
+              .forEach((element: any): void => {
+                const text = (element.textContent || (element as HTMLInputElement).value || "")
+                  .trim()
+                  .substring(0, limits.maxText);
+                if (text && !buttons.includes(text)) buttons.push(text);
+              });
+            if (buttons.length > 0)
+              lines.push(`Buttons: ${buttons.slice(0, limits.maxButtons).join(", ")}`);
+            return lines.join("\n");
+          },
+          {
+            maxText: LIMITS.MAX_TEXT_LENGTH,
+            maxButtons: LIMITS.MAX_BUTTONS,
+            maxValue: LIMITS.MAX_VALUE_LENGTH,
+          }
+        );
+        res.json({ filled: target, value, selector: filledWith, state: fillState });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
+      }
     }
-  });
+  );
 
   // POST /pages/:name/select - select option by value/ARIA ref
-  app.post("/pages/:name/select", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { target, value } = req.body as { target: string; value: string };
-      if (!target || !value) { res.status(HTTP.BAD_REQUEST).json({ error: "target and value are required" }); return; }
-
-      let selected = false;
-      let selectedWith = "";
-
-      // ARIA ref select (e.g., e1, e5)
-      if (/^e\d+$/.test(target)) {
-        const elementHandle = await entry.page.evaluateHandle((refId: string): any => {
-          const globals = globalThis as any;
-          const refs = globals.__devBrowserRefs;
-          if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
-          const element = refs[refId];
-          if (!element) throw new Error(`Ref "${refId}" not found. Available: ${Object.keys(refs).join(", ")}`);
-          return element;
-        }, target);
-        const element = elementHandle.asElement();
-        if (!element) {
-          await elementHandle.dispose();
-          res.status(HTTP.NOT_FOUND).json({ error: `Ref '${target}' did not resolve to an element.` });
+  app.post(
+    "/pages/:name/select",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { target, value } = req.body as { target: string; value: string };
+        if (!target || !value) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "target and value are required" });
           return;
         }
-        await element.evaluate((node: any, val: string): void => {
-          const byValue: any = Array.from(node.options).find((option: any): boolean => option.value === val);
-          const byText: any = Array.from(node.options).find((option: any): boolean => option.textContent?.trim() === val);
-          const option: any = byValue || byText;
-          if (option) { node.value = option.value; node.dispatchEvent(new Event('change', { bubbles: true })); }
-          else { throw new Error(`Option "${val}" not found in select`); }
-        }, value);
-        await elementHandle.dispose();
-        res.json({ selected: target, value, selector: "ref" });
-        return;
-      }
 
-      // Try select-specific CSS selectors first
-      if (/^[.#\[]/.test(target)) {
-        try { const locator = entry.page.locator(target).first(); if (await locator.count() > 0) { await locator.selectOption(value); selectedWith = target; selected = true; } } catch { void 0; /* selector: try next matching strategy */ }
-      }
-      if (!selected) {
-        for (const sel of [`select[name="${target}"]`, `select#${target}`]) {
-          try { const locator = entry.page.locator(sel).first(); if (await locator.count() > 0) { await locator.selectOption(value); selectedWith = sel; selected = true; break; } } catch { void 0; /* selector: try next matching strategy */ }
+        let selected = false;
+        let selectedWith = "";
+
+        // ARIA ref select (e.g., e1, e5)
+        if (/^e\d+$/.test(target)) {
+          const elementHandle = await entry.page.evaluateHandle((refId: string): any => {
+            const globals = globalThis as any;
+            const refs = globals.__devBrowserRefs;
+            if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
+            const element = refs[refId];
+            if (!element)
+              throw new Error(
+                `Ref "${refId}" not found. Available: ${Object.keys(refs).join(", ")}`
+              );
+            return element;
+          }, target);
+          const element = elementHandle.asElement();
+          if (!element) {
+            await elementHandle.dispose();
+            res
+              .status(HTTP.NOT_FOUND)
+              .json({ error: `Ref '${target}' did not resolve to an element.` });
+            return;
+          }
+          await element.evaluate((node: any, val: string): void => {
+            const byValue: any = Array.from(node.options).find(
+              (option: any): boolean => option.value === val
+            );
+            const byText: any = Array.from(node.options).find(
+              (option: any): boolean => option.textContent?.trim() === val
+            );
+            const option: any = byValue || byText;
+            if (option) {
+              node.value = option.value;
+              node.dispatchEvent(new Event("change", { bubbles: true }));
+            } else {
+              throw new Error(`Option "${val}" not found in select`);
+            }
+          }, value);
+          await elementHandle.dispose();
+          res.json({ selected: target, value, selector: "ref" });
+          return;
         }
-      }
-      if (!selected) {
-        const resolved = await resolveField(entry.page, target);
-        if (resolved) { await resolved.locator.selectOption(value); selectedWith = resolved.matchedBy; selected = true; }
-      }
-      if (!selected) { res.status(HTTP.NOT_FOUND).json({ error: `Select element '${target}' not found` }); return; }
 
-      res.json({ selected: target, value, selector: selectedWith });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
+        // Try select-specific CSS selectors first
+        if (/^[.#\[]/.test(target)) {
+          try {
+            const locator = entry.page.locator(target).first();
+            if ((await locator.count()) > 0) {
+              await locator.selectOption(value);
+              selectedWith = target;
+              selected = true;
+            }
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+        if (!selected) {
+          for (const sel of [`select[name="${target}"]`, `select#${target}`]) {
+            try {
+              const locator = entry.page.locator(sel).first();
+              if ((await locator.count()) > 0) {
+                await locator.selectOption(value);
+                selectedWith = sel;
+                selected = true;
+                break;
+              }
+            } catch {
+              void 0; /* selector: try next matching strategy */
+            }
+          }
+        }
+        if (!selected) {
+          const resolved = await resolveField(entry.page, target);
+          if (resolved) {
+            await resolved.locator.selectOption(value);
+            selectedWith = resolved.matchedBy;
+            selected = true;
+          }
+        }
+        if (!selected) {
+          res.status(HTTP.NOT_FOUND).json({ error: `Select element '${target}' not found` });
+          return;
+        }
+
+        res.json({ selected: target, value, selector: selectedWith });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
+      }
     }
-  });
+  );
 
   // POST /pages/:name/text - get text content of element or ARIA ref
-  app.post("/pages/:name/text", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { target } = req.body as { target: string };
-      if (!target) { res.status(HTTP.BAD_REQUEST).json({ error: "target is required" }); return; }
+  app.post(
+    "/pages/:name/text",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { target } = req.body as { target: string };
+        if (!target) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "target is required" });
+          return;
+        }
 
-      // ARIA ref text (e.g., e1, e5)
-      if (/^e\d+$/.test(target)) {
-        const text = await entry.page.evaluate((refId: string): string => {
-          const globals = globalThis as any;
-          const refs = globals.__devBrowserRefs;
-          if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
-          const element = refs[refId];
-          if (!element) throw new Error(`Ref "${refId}" not found. Available: ${Object.keys(refs).join(", ")}`);
-          return (element.textContent || "").trim();
-        }, target);
-        res.json({ text });
-        return;
+        // ARIA ref text (e.g., e1, e5)
+        if (/^e\d+$/.test(target)) {
+          const text = await entry.page.evaluate((refId: string): string => {
+            const globals = globalThis as any;
+            const refs = globals.__devBrowserRefs;
+            if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
+            const element = refs[refId];
+            if (!element)
+              throw new Error(
+                `Ref "${refId}" not found. Available: ${Object.keys(refs).join(", ")}`
+              );
+            return (element.textContent || "").trim();
+          }, target);
+          res.json({ text });
+          return;
+        }
+
+        const locator = entry.page.locator(target).first();
+        if ((await locator.count()) === 0) {
+          res.status(HTTP.NOT_FOUND).json({ error: `Selector '${target}' not found` });
+          return;
+        }
+        const text = await locator.textContent();
+        res.json({ text: text?.trim() || "" });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
       }
-
-      const locator = entry.page.locator(target).first();
-      if (await locator.count() === 0) { res.status(HTTP.NOT_FOUND).json({ error: `Selector '${target}' not found` }); return; }
-      const text = await locator.textContent();
-      res.json({ text: text?.trim() || "" });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  );
 
   // POST /pages/:name/keys - send keyboard input (type text or press special keys)
-  app.post("/pages/:name/keys", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { keys } = req.body as { keys: string };
-      if (!keys) { res.status(HTTP.BAD_REQUEST).json({ error: "keys is required" }); return; }
+  app.post(
+    "/pages/:name/keys",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { keys } = req.body as { keys: string };
+        if (!keys) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "keys is required" });
+          return;
+        }
 
-      // Special key names that should use press() instead of type()
-      const SPECIAL_KEYS = new Set([
-        "Enter", "Tab", "Escape", "Backspace", "Delete", "Space",
-        "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-        "Home", "End", "PageUp", "PageDown", "Insert",
-        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
-      ]);
-      const isPress = SPECIAL_KEYS.has(keys) || /^(Control|Alt|Meta|Shift)\+/.test(keys);
+        // Special key names that should use press() instead of type()
+        const SPECIAL_KEYS = new Set([
+          "Enter",
+          "Tab",
+          "Escape",
+          "Backspace",
+          "Delete",
+          "Space",
+          "ArrowUp",
+          "ArrowDown",
+          "ArrowLeft",
+          "ArrowRight",
+          "Home",
+          "End",
+          "PageUp",
+          "PageDown",
+          "Insert",
+          "F1",
+          "F2",
+          "F3",
+          "F4",
+          "F5",
+          "F6",
+          "F7",
+          "F8",
+          "F9",
+          "F10",
+          "F11",
+          "F12",
+        ]);
+        const isPress = SPECIAL_KEYS.has(keys) || /^(Control|Alt|Meta|Shift)\+/.test(keys);
 
-      let action: string;
-      if (isPress) {
-        await entry.page.keyboard.press(keys);
-        action = "pressed";
-      } else {
-        await entry.page.keyboard.type(keys);
-        action = "typed";
+        let action: string;
+        if (isPress) {
+          await entry.page.keyboard.press(keys);
+          action = "pressed";
+        } else {
+          await entry.page.keyboard.type(keys);
+          action = "typed";
+        }
+
+        res.json({ success: true, action, keys });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
       }
-
-      res.json({ success: true, action, keys });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  );
 
   // POST /pages/:name/jsclick - dispatch JS click events (mousedown/mouseup/click)
   // Use when Playwright's click() doesn't trigger JS event handlers
-  app.post("/pages/:name/jsclick", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { target } = req.body as { target: string };
-      if (!target) { res.status(HTTP.BAD_REQUEST).json({ error: "target is required" }); return; }
+  app.post(
+    "/pages/:name/jsclick",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { target } = req.body as { target: string };
+        if (!target) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "target is required" });
+          return;
+        }
 
-      let clickedType = "";
-      let elementHandle: import("playwright").ElementHandle | null = null;
+        let clickedType = "";
+        let elementHandle: import("playwright").ElementHandle | null = null;
 
-      // ARIA ref (e.g., e1, e5)
-      if (/^e\d+$/.test(target)) {
-        const handle = await entry.page.evaluateHandle((refId: string): any => {
-          const globals = globalThis as any;
-          const refs = globals.__devBrowserRefs;
-          if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
-          const element = refs[refId];
-          if (!element) throw new Error(`Ref "${refId}" not found.`);
-          return element;
-        }, target);
-        elementHandle = handle.asElement();
-        if (!elementHandle) { await handle.dispose(); res.status(HTTP.NOT_FOUND).json({ error: `Ref '${target}' not found` }); return; }
-        clickedType = "ref";
-      }
+        // ARIA ref (e.g., e1, e5)
+        if (/^e\d+$/.test(target)) {
+          const handle = await entry.page.evaluateHandle((refId: string): any => {
+            const globals = globalThis as any;
+            const refs = globals.__devBrowserRefs;
+            if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
+            const element = refs[refId];
+            if (!element) throw new Error(`Ref "${refId}" not found.`);
+            return element;
+          }, target);
+          elementHandle = handle.asElement();
+          if (!elementHandle) {
+            await handle.dispose();
+            res.status(HTTP.NOT_FOUND).json({ error: `Ref '${target}' not found` });
+            return;
+          }
+          clickedType = "ref";
+        }
 
-      // CSS selector
-      if (!elementHandle && /^[#.\[]/.test(target)) {
+        // CSS selector
+        if (!elementHandle && /^[#.\[]/.test(target)) {
+          try {
+            const loc = entry.page.locator(target).first();
+            if ((await loc.count()) > 0) {
+              elementHandle = await loc.elementHandle();
+              clickedType = "selector";
+            }
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+
+        // Button by text
+        if (!elementHandle) {
+          try {
+            const loc = entry.page.getByRole("button", { name: target });
+            if ((await loc.count()) > 0) {
+              elementHandle = await loc.first().elementHandle();
+              clickedType = "button";
+            }
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+
+        // Link by text
+        if (!elementHandle) {
+          try {
+            const loc = entry.page.getByRole("link", { name: target });
+            if ((await loc.count()) > 0) {
+              elementHandle = await loc.first().elementHandle();
+              clickedType = "link";
+            }
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+
+        // Text content
+        if (!elementHandle) {
+          try {
+            const loc = entry.page.locator(`text="${target}"`).first();
+            if ((await loc.count()) > 0) {
+              elementHandle = await loc.elementHandle();
+              clickedType = "text";
+            }
+          } catch {
+            void 0; /* selector: try next matching strategy */
+          }
+        }
+
+        if (!elementHandle) {
+          res.status(HTTP.NOT_FOUND).json({ error: `Element '${target}' not found` });
+          return;
+        }
+
+        // Dispatch JS click events
+        await elementHandle.evaluate((node: any): void => {
+          node.dispatchEvent(
+            new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window })
+          );
+          node.dispatchEvent(
+            new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window })
+          );
+          node.dispatchEvent(
+            new MouseEvent("click", { bubbles: true, cancelable: true, view: window })
+          );
+          if (typeof node.click === "function") node.click();
+        });
+
         try {
-          const loc = entry.page.locator(target).first();
-          if (await loc.count() > 0) { elementHandle = await loc.elementHandle(); clickedType = "selector"; }
-        } catch { void 0; /* selector: try next matching strategy */ }
+          await entry.page.waitForLoadState("domcontentloaded", { timeout: TIMEOUTS.SHORT });
+        } catch {
+          void 0; /* best-effort: proceed if load state times out */
+        }
+
+        res.json({ jsclicked: target, type: clickedType, url: entry.page.url() });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
       }
-
-      // Button by text
-      if (!elementHandle) {
-        try {
-          const loc = entry.page.getByRole("button", { name: target });
-          if (await loc.count() > 0) { elementHandle = await loc.first().elementHandle(); clickedType = "button"; }
-        } catch { void 0; /* selector: try next matching strategy */ }
-      }
-
-      // Link by text
-      if (!elementHandle) {
-        try {
-          const loc = entry.page.getByRole("link", { name: target });
-          if (await loc.count() > 0) { elementHandle = await loc.first().elementHandle(); clickedType = "link"; }
-        } catch { void 0; /* selector: try next matching strategy */ }
-      }
-
-      // Text content
-      if (!elementHandle) {
-        try {
-          const loc = entry.page.locator(`text="${target}"`).first();
-          if (await loc.count() > 0) { elementHandle = await loc.elementHandle(); clickedType = "text"; }
-        } catch { void 0; /* selector: try next matching strategy */ }
-      }
-
-      if (!elementHandle) { res.status(HTTP.NOT_FOUND).json({ error: `Element '${target}' not found` }); return; }
-
-      // Dispatch JS click events
-      await elementHandle.evaluate((node: any): void => {
-        node.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-        node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-        node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        if (typeof node.click === 'function') node.click();
-      });
-
-      try { await entry.page.waitForLoadState("domcontentloaded", { timeout: TIMEOUTS.SHORT }); } catch { void 0; /* best-effort: proceed if load state times out */ }
-
-      res.json({ jsclicked: target, type: clickedType, url: entry.page.url() });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  );
 
   // POST /pages/:name/wait - wait for selector or text to appear
-  app.post("/pages/:name/wait", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { target, timeout = TIMEOUTS.LONG } = req.body as { target: string; timeout?: number };
-      if (!target) { res.status(HTTP.BAD_REQUEST).json({ error: "target is required" }); return; }
-
-      let found = "";
-      const looksLikeSelector = /^[#.\[]/.test(target) || /^[a-z][a-z0-9-]*$/i.test(target);
-
-      if (looksLikeSelector) {
-        // Try as CSS selector first
-        try {
-          await entry.page.locator(target).first().waitFor({ timeout });
-          found = `selector: ${target}`;
-        } catch { void 0; /* selector: fall through to text matching */ }
-      }
-
-      if (!found) {
-        // Try as text
-        try {
-          await entry.page.getByText(target).first().waitFor({ timeout });
-          found = `text: ${target}`;
-        } catch { void 0; /* selector: target not found within timeout */
-          res.status(HTTP.TIMEOUT).json({ error: `'${target}' not found within ${timeout}ms` });
+  app.post(
+    "/pages/:name/wait",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { target, timeout = TIMEOUTS.LONG } = req.body as {
+          target: string;
+          timeout?: number;
+        };
+        if (!target) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "target is required" });
           return;
         }
-      }
 
-      res.json({ success: true, found, url: entry.page.url() });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
+        let found = "";
+        const looksLikeSelector = /^[#.\[]/.test(target) || /^[a-z][a-z0-9-]*$/i.test(target);
+
+        if (looksLikeSelector) {
+          // Try as CSS selector first
+          try {
+            await entry.page.locator(target).first().waitFor({ timeout });
+            found = `selector: ${target}`;
+          } catch {
+            void 0; /* selector: fall through to text matching */
+          }
+        }
+
+        if (!found) {
+          // Try as text
+          try {
+            await entry.page.getByText(target).first().waitFor({ timeout });
+            found = `text: ${target}`;
+          } catch {
+            void 0; /* selector: target not found within timeout */
+            res.status(HTTP.TIMEOUT).json({ error: `'${target}' not found within ${timeout}ms` });
+            return;
+          }
+        }
+
+        res.json({ success: true, found, url: entry.page.url() });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
+      }
     }
-  });
+  );
 
   // POST /pages/:name/upload - upload file to a file input element
-  app.post("/pages/:name/upload", async (req: Request<{ name: string }>, res: Response): Promise<void> => {
-    const pageEntry = getPageEntry(req, res);
-    if (!pageEntry) return;
-    const { entry } = pageEntry;
-    try {
-      const { target, filepath } = req.body as { target: string; filepath: string };
-      if (!target) { res.status(HTTP.BAD_REQUEST).json({ error: "target is required" }); return; }
-      if (!filepath) { res.status(HTTP.BAD_REQUEST).json({ error: "filepath is required" }); return; }
-
-      const fs = await import("fs");
-      if (!fs.existsSync(filepath)) { res.status(HTTP.BAD_REQUEST).json({ error: `File not found: ${filepath}` }); return; }
-
-      const isRef = /^e\d+$/.test(target);
-      const looksLikeSelector = /^[a-z]+\[|^\[|^#|^\./.test(target);
-
-      // ARIA ref
-      if (isRef) {
-        const handle = await entry.page.evaluateHandle((refId: string): any => {
-          const globals = globalThis as any;
-          const refs = globals.__devBrowserRefs;
-          if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
-          const element = refs[refId];
-          if (!element) throw new Error(`Ref "${refId}" not found.`);
-          return element;
-        }, target);
-        const element = handle.asElement();
-        if (!element) { await handle.dispose(); res.status(HTTP.NOT_FOUND).json({ error: `Ref '${target}' not found or not a file input` }); return; }
-        await element.setInputFiles(filepath);
-        res.json({ uploaded: filepath, target, type: "ref" });
-        return;
-      }
-
-      // CSS selector
-      if (looksLikeSelector) {
-        const locator = entry.page.locator(target).first();
-        if (await locator.count() > 0) {
-          await locator.setInputFiles(filepath);
-          res.json({ uploaded: filepath, target, type: "selector" });
+  app.post(
+    "/pages/:name/upload",
+    async (req: Request<{ name: string }>, res: Response): Promise<void> => {
+      const pageEntry = getPageEntry(req, res);
+      if (!pageEntry) return;
+      const { entry } = pageEntry;
+      try {
+        const { target, filepath } = req.body as { target: string; filepath: string };
+        if (!target) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "target is required" });
           return;
         }
-      }
-
-      // By name or id attribute
-      const selectors = [
-        `input[type="file"][name="${target}"]`,
-        `input[type="file"]#${target}`,
-      ];
-      // Generic fallback for "file" or "upload" target
-      if (/^(file|upload)$/i.test(target)) {
-        selectors.push('input[type="file"]');
-      }
-      for (const sel of selectors) {
-        const locator = entry.page.locator(sel).first();
-        if (await locator.count() > 0) {
-          await locator.setInputFiles(filepath);
-          res.json({ uploaded: filepath, target, selector: sel, type: "name" });
+        if (!filepath) {
+          res.status(HTTP.BAD_REQUEST).json({ error: "filepath is required" });
           return;
         }
-      }
 
-      // Search iframes
-      const frames = entry.page.frames();
-      for (const frame of frames) {
-        if (frame === entry.page.mainFrame()) continue;
-        try {
-          const sel = looksLikeSelector ? target : `input[type="file"][name="${target}"]`;
-          const locator = frame.locator(sel).first();
-          if (await locator.count() > 0) {
+        const fs = await import("fs");
+        if (!fs.existsSync(filepath)) {
+          res.status(HTTP.BAD_REQUEST).json({ error: `File not found: ${filepath}` });
+          return;
+        }
+
+        const isRef = /^e\d+$/.test(target);
+        const looksLikeSelector = /^[a-z]+\[|^\[|^#|^\./.test(target);
+
+        // ARIA ref
+        if (isRef) {
+          const handle = await entry.page.evaluateHandle((refId: string): any => {
+            const globals = globalThis as any;
+            const refs = globals.__devBrowserRefs;
+            if (!refs) throw new Error("No snapshot refs found. Run 'aria' first.");
+            const element = refs[refId];
+            if (!element) throw new Error(`Ref "${refId}" not found.`);
+            return element;
+          }, target);
+          const element = handle.asElement();
+          if (!element) {
+            await handle.dispose();
+            res
+              .status(HTTP.NOT_FOUND)
+              .json({ error: `Ref '${target}' not found or not a file input` });
+            return;
+          }
+          await element.setInputFiles(filepath);
+          res.json({ uploaded: filepath, target, type: "ref" });
+          return;
+        }
+
+        // CSS selector
+        if (looksLikeSelector) {
+          const locator = entry.page.locator(target).first();
+          if ((await locator.count()) > 0) {
             await locator.setInputFiles(filepath);
-            res.json({ uploaded: filepath, target, selector: sel, type: "iframe" });
+            res.json({ uploaded: filepath, target, type: "selector" });
             return;
           }
-          const generic = frame.locator('input[type="file"]').first();
-          if (await generic.count() > 0) {
-            await generic.setInputFiles(filepath);
-            res.json({ uploaded: filepath, target: 'input[type="file"]', type: "iframe" });
-            return;
-          }
-        } catch { void 0; /* selector: iframe may be detached */ }
-      }
+        }
 
-      res.status(HTTP.NOT_FOUND).json({ error: `File input '${target}' not found (checked page and iframes)` });
-    } catch (err) {
-      res.status(HTTP.SERVER_ERROR).json({ error: err instanceof Error ? err.message : String(err) });
+        // By name or id attribute
+        const selectors = [`input[type="file"][name="${target}"]`, `input[type="file"]#${target}`];
+        // Generic fallback for "file" or "upload" target
+        if (/^(file|upload)$/i.test(target)) {
+          selectors.push('input[type="file"]');
+        }
+        for (const sel of selectors) {
+          const locator = entry.page.locator(sel).first();
+          if ((await locator.count()) > 0) {
+            await locator.setInputFiles(filepath);
+            res.json({ uploaded: filepath, target, selector: sel, type: "name" });
+            return;
+          }
+        }
+
+        // Search iframes
+        const frames = entry.page.frames();
+        for (const frame of frames) {
+          if (frame === entry.page.mainFrame()) continue;
+          try {
+            const sel = looksLikeSelector ? target : `input[type="file"][name="${target}"]`;
+            const locator = frame.locator(sel).first();
+            if ((await locator.count()) > 0) {
+              await locator.setInputFiles(filepath);
+              res.json({ uploaded: filepath, target, selector: sel, type: "iframe" });
+              return;
+            }
+            const generic = frame.locator('input[type="file"]').first();
+            if ((await generic.count()) > 0) {
+              await generic.setInputFiles(filepath);
+              res.json({ uploaded: filepath, target: 'input[type="file"]', type: "iframe" });
+              return;
+            }
+          } catch {
+            void 0; /* selector: iframe may be detached */
+          }
+        }
+
+        res
+          .status(HTTP.NOT_FOUND)
+          .json({ error: `File input '${target}' not found (checked page and iframes)` });
+      } catch (err) {
+        res
+          .status(HTTP.SERVER_ERROR)
+          .json({ error: err instanceof Error ? err.message : String(err) });
+      }
     }
-  });
+  );
 
   // Start the server. Loopback only: this API drives a logged-in browser, and
   // an all-interfaces bind let anyone on the same Wi-Fi drive it too.
-  const server = app.listen(port, "127.0.0.1", (): void => {
+  // Express 5 hands a bind failure (EADDRINUSE) to this callback instead of
+  // emitting an unhandled 'error'; rethrow so the process still dies loudly.
+  const server = app.listen(port, "127.0.0.1", (err?: Error): void => {
+    if (err) throw err;
     console.log(`HTTP API server running on port ${port}`);
   });
 
@@ -2196,7 +2913,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   const connections = new Set<Socket>();
   server.on("connection", (socket: Socket): void => {
     connections.add(socket);
-    socket.on("close", (): void => { connections.delete(socket); });
+    socket.on("close", (): void => {
+      connections.delete(socket);
+    });
   });
 
   // Track if cleanup has been called to avoid double cleanup
@@ -2226,7 +2945,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     for (const entry of registry.values()) {
       try {
         await entry.page.close();
-      } catch { void 0; /* cleanup: page might already be closed */ }
+      } catch {
+        void 0; /* cleanup: page might already be closed */
+      }
     }
     registry.clear();
 
@@ -2235,13 +2956,17 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       try {
         if (quietBrowser) await closeQuietBrowser();
         else await context.close();
-      } catch { void 0; /* cleanup: context might already be closed */ }
+      } catch {
+        void 0; /* cleanup: context might already be closed */
+      }
     } else {
       // In user mode, just disconnect our CDP client (NEVER close the user's browser)
       if (userConn) {
         try {
           userConn.close();
-        } catch { void 0; /* cleanup: CDP connection might already be closed */ }
+        } catch {
+          void 0; /* cleanup: CDP connection might already be closed */
+        }
       }
     }
 
@@ -2264,7 +2989,7 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
       if (registry.size > 0 || activeRequests > 0) return;
       console.log(
         `[idle-exit] no registered pages and no real browser use for ` +
-        `${String(Math.round(idleForMs / MS_PER_SEC))}s (limit ${String(Math.round(serverIdleMs / MS_PER_SEC))}s); shutting down`,
+          `${String(Math.round(idleForMs / MS_PER_SEC))}s (limit ${String(Math.round(serverIdleMs / MS_PER_SEC))}s); shutting down`
       );
       await cleanup();
     } finally {
@@ -2274,7 +2999,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
 
   if (serverIdleMs > 0) {
     serverIdleTimer = setInterval((): void => {
-      void checkServerIdle().catch((err: unknown): void => { console.warn(`[idle-exit] check failed: ${String(err)}`); });
+      void checkServerIdle().catch((err: unknown): void => {
+        console.warn(`[idle-exit] check failed: ${String(err)}`);
+      });
     }, SERVER_IDLE_CHECK_MS);
     serverIdleTimer.unref();
   }
@@ -2284,7 +3011,9 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
     try {
       if (quietChild) quietChild.kill();
       else void context.close();
-    } catch { void 0; /* cleanup: best effort on forced exit */ }
+    } catch {
+      void 0; /* cleanup: best effort on forced exit */
+    }
   };
 
   // Signal handlers (consolidated to reduce duplication)
@@ -2320,18 +3049,26 @@ export async function serve(options: ServeOptions = {}): Promise<DevBrowserServe
   };
 
   // Wrapped error handlers for removal
-  const uncaughtHandler = (err: unknown): void => { errorHandler(err, "uncaughtException"); };
-  const rejectionHandler = (err: unknown): void => { errorHandler(err, "unhandledRejection"); };
+  const uncaughtHandler = (err: unknown): void => {
+    errorHandler(err, "uncaughtException");
+  };
+  const rejectionHandler = (err: unknown): void => {
+    errorHandler(err, "unhandledRejection");
+  };
 
   // Register handlers (once each)
-  signals.forEach((signal: typeof signals[number]): void => { process.on(signal, signalHandler); });
+  signals.forEach((signal: (typeof signals)[number]): void => {
+    process.on(signal, signalHandler);
+  });
   process.on("uncaughtException", uncaughtHandler);
   process.on("unhandledRejection", rejectionHandler);
   process.on("exit", syncCleanup);
 
   // Helper to remove all handlers
   const removeHandlers = (): void => {
-    signals.forEach((signal: typeof signals[number]): void => { process.off(signal, signalHandler); });
+    signals.forEach((signal: (typeof signals)[number]): void => {
+      process.off(signal, signalHandler);
+    });
     process.off("uncaughtException", uncaughtHandler);
     process.off("unhandledRejection", rejectionHandler);
     process.off("exit", syncCleanup);

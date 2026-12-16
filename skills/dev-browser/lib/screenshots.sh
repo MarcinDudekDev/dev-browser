@@ -30,7 +30,7 @@ cmd_screenshot() {
     get_project_paths
     filename=$(basename "${filename:-screenshot-$(date +%s).png}")
     local screenshot_path="$PROJECT_SCREENSHOTS_DIR/$filename"
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
     mkdir -p "$PROJECT_SCREENSHOTS_DIR"
 
@@ -109,7 +109,7 @@ cmd_responsive() {
     local page_name="${page_arg:-main}"
     get_project_paths
     local output_dir="${dir_arg:-$PROJECT_SCREENSHOTS_DIR}"
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
     mkdir -p "$output_dir"
     local timestamp=$(date +%Y%m%d-%H%M%S)
@@ -192,7 +192,7 @@ cmd_resize() {
         height=900
     fi
 
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
 
     # Use server-side resize endpoint so the server's Page object stays in sync

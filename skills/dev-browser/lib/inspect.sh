@@ -1,9 +1,13 @@
 #!/bin/bash
 # Page inspection commands
 
+# Several inspectors use the client library. Inspection must never resurrect
+# a stopped server through its lazy-start fallback either.
+export DEV_BROWSER_CLIENT_AUTOSTART=0
+
 cmd_inspect() {
     local page_name="${1:-main}"
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
 
     # Resolve page name (accepts name, prefixed name, or URL)
@@ -110,7 +114,7 @@ JSEOF
 
 cmd_page_status() {
     local page_name="${1:-main}"
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
 
     # Resolve page name
@@ -189,7 +193,7 @@ JSEOF
 cmd_console() {
     local page_name="${1:-main}"
     local timeout_sec="${2:-0}"
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
 
     if [[ "$timeout_sec" -gt 0 ]]; then
@@ -335,7 +339,7 @@ cmd_styles() {
         return 1
     fi
 
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
 
     # Escape quotes in selector for safe JS embedding
@@ -543,7 +547,7 @@ cmd_element() {
         return 1
     fi
 
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
 
     # Escape quotes in selector for safe JS embedding
@@ -1030,7 +1034,7 @@ ELEMENT_SCRIPT
 cmd_annotate() {
     local page_name="${1:-main}"
     local output_file="$2"
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
 
     # Use project screenshots directory (same as --screenshot)
@@ -1241,7 +1245,7 @@ cmd_watch_design() {
     fi
     local DESIGN_COMPARE="$(command -v design-compare 2>/dev/null || echo "$DEV_BROWSER_HOME/design-compare")"
 
-    start_server || return 1
+    if ! require_running_server; then return 0; fi
     local PREFIX=$(get_project_prefix)
 
     # Setup temp directory for screenshots

@@ -26,14 +26,23 @@ audit_rotate() {
 #   dev:     9220 / 9221  (moved off 9222 so it can't clash with a real browser)
 #   stealth: 9224 / 9225
 #   user:    9226 / (user's Chrome CDP, typically 9222)
+# DEV_BROWSER_<MODE>_HTTP_PORT / DEV_BROWSER_<MODE>_CDP_PORT override one pair.
+# Integration tests use those overrides to keep every dispatcher probe on
+# ephemeral ports and away from the shared dev/stealth servers.
 get_mode_ports() {
     local mode="${1:-dev}"
+    local default_http default_cdp
     case "$mode" in
-        dev)     echo "9220 9221" ;;
-        stealth) echo "9224 9225" ;;
-        user)    echo "9226 9222" ;;  # HTTP 9226, connects to user's Chrome on 9222
-        *)       echo "9220 9221" ;;  # default to dev
+        dev)     default_http=9220; default_cdp=9221 ;;
+        stealth) default_http=9224; default_cdp=9225 ;;
+        user)    default_http=9226; default_cdp=9222 ;;  # HTTP 9226, connects to user's Chrome on 9222
+        *)       default_http=9220; default_cdp=9221 ;;  # default to dev
     esac
+    local mode_key http_var cdp_var
+    mode_key=$(printf '%s' "$mode" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_')
+    http_var="DEV_BROWSER_${mode_key}_HTTP_PORT"
+    cdp_var="DEV_BROWSER_${mode_key}_CDP_PORT"
+    echo "${!http_var:-$default_http} ${!cdp_var:-$default_cdp}"
 }
 
 # The persisted mode is PER SESSION (project prefix), never global.
@@ -252,6 +261,18 @@ check_server_health() {
     local response
     response=$(curl -s --connect-timeout 1 -m 2 "http://localhost:$SERVER_PORT/health" 2>/dev/null)
     [[ "$response" == "ok" ]]
+}
+
+# Read-only inspection needs an ALREADY-RUNNING server: after shutdown there is
+# no browser page left to inspect, so lazy-starting would only create an empty
+# browser and immediately leak it. The caller treats failure as a successful
+# no-op (`return 0`) because housekeeping on a stopped server is not an error.
+require_running_server() {
+    if check_server_health; then
+        return 0
+    fi
+    echo "dev-browser server not running (mode: $(get_current_mode), port $SERVER_PORT) — not starting it for a read-only command" >&2
+    return 1
 }
 
 # Is the responder on SERVER_PORT one of OUR dev-browser servers (vs a foreign

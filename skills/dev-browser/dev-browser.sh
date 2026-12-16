@@ -36,6 +36,10 @@ COMMANDS
     dismiss-consent            Close GDPR/cookie overlays
 
 INSPECTION
+    Page inspection/screenshot commands need an already-running server (pages
+    cannot survive a stopped server). If it is down they print "not running"
+    and exit 0 instead of starting an empty browser.
+
     --screenshot <page>                     Full-page screenshot
     --screenshot <page> --selector '.css'   Element screenshot (clipped)
     --screenshot <page> --scroll-to '.css'  Scroll + viewport screenshot

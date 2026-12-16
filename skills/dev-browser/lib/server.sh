@@ -322,6 +322,28 @@ _port_listen_pids() {
     fi
 }
 
+# PIDs of OUR dev-browser servers listening on one exact HTTP port. Unlike a
+# pidfile, this also sees an orphaned node server whose wrapper pid is gone.
+_dev_browser_server_pids_on_port() {
+    local port="$1" pid cmd
+    for pid in $(_port_listen_pids "$port"); do
+        cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+        [[ "$cmd" == *"start-server.ts"* ]] && echo "$pid"
+    done
+}
+
+# True when this mode either has a live pidfile process or an orphaned server
+# still holding its HTTP port. Foreign listeners do not count as our server.
+_server_running_for_mode() {
+    local mode="$1" pid
+    set_mode_vars "$mode"
+    if [[ -f "$SERVER_PID_FILE" ]]; then
+        pid=$(cat "$SERVER_PID_FILE" 2>/dev/null)
+        [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && return 0
+    fi
+    [[ -n "$(_dev_browser_server_pids_on_port "$SERVER_PORT")" ]]
+}
+
 # Kill the dev-browser server listening on one exact HTTP port. The port is the
 # identity: a foreign listener is never killed just because its command line
 # happens to contain a dev-browser-looking string.
@@ -373,6 +395,19 @@ stop_server() {
         esac
     done
 
+    # Remember whether anything was running BEFORE reaping orphans. Housekeeping
+    # must be honest on an already-stopped server: reporting "Server stopped"
+    # makes a no-op look like it intentionally terminated something.
+    local _any_running=0 m
+    if [[ $_all -eq 1 ]]; then
+        for m in dev stealth user; do
+            _server_running_for_mode "$m" && { _any_running=1; break; }
+        done
+    else
+        _server_running_for_mode "$mode" && _any_running=1
+    fi
+    set_mode_vars "$mode"
+
     # SHARED-SESSION GUARD: the server (and its browser tabs) is shared by ALL
     # Claude sessions. If another project still has registered pages, killing
     # the server destroys their work. Refuse unless --force.
@@ -422,7 +457,11 @@ stop_server() {
             fi
         done
         log_debug "All servers stopped"
-        echo "All servers stopped" >&2
+        if [[ $_any_running -eq 1 ]]; then
+            echo "All servers stopped" >&2
+        else
+            echo "dev-browser servers: not running" >&2
+        fi
     else
         set_mode_vars "$mode"
         log_debug "stop_server called for mode=$mode"
@@ -443,7 +482,11 @@ stop_server() {
             _kill_cdp_browser "$CDP_PORT" "$mode"
         fi
         log_debug "Server stopped"
-        echo "Server stopped" >&2
+        if [[ $_any_running -eq 1 ]]; then
+            echo "Server stopped" >&2
+        else
+            echo "dev-browser server not running (mode: $mode)" >&2
+        fi
     fi
 }
 

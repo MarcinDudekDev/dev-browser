@@ -280,8 +280,8 @@ start_server() {
     return 0
 }
 
-# Kill a PID and ALL its descendants (server.sh → tsx → node chain).
-# Killing only the top PID orphans the node server: it keeps the HTTP port
+# Kill a PID and ALL its descendants (server.sh → bun/tsx runtime chain).
+# Killing only the top PID orphans the server runtime: it keeps the HTTP port
 # bound while its browser is gone — the classic "browser-dead" zombie.
 _kill_tree() {
     local pid="$1" p

@@ -259,9 +259,10 @@ cd ~/.claude/skills/dev-browser && npm install && npm run start-server
 ## Script runtime
 
 Since the Bun fix above landed, `run_ts()` runs **file scripts** under Bun and
-falls back to tsx otherwise. The fallback is checked by **version, not
-presence** — Bun 1.3.5 is common on PATH and would pass a `command -v bun`
-check while hanging every Playwright script.
+falls back to tsx otherwise; `server.sh` uses the same gate for the long-lived
+server. The fallback is checked by **version, not presence** — Bun 1.3.5 is
+common on PATH and would pass a `command -v bun` check while hanging every
+Playwright script.
 
 ### What runs where
 
@@ -274,8 +275,8 @@ of command it is.
 | Commands **without** one — `chain`, `dismiss-consent`, `dismiss-overlays`, `drag`, `eval`, `extract`, `extract-css`, `fullpage`, `links`, `scroll-to`, `select-react`, `slide`, `snap` | **Bun** (or tsx if unavailable) | These fall through to `run_ts()`. |
 | Scratch `.ts` scripts you write and pass by path | **Bun** (or tsx) | Same path. |
 | stdin / heredoc scripts | tsx | `bun <no file>` opens a REPL. |
-| `server.sh` / `start-server.ts` | tsx | Launched directly, never through `run_ts()`. |
-| `scenario-runner.ts` | tsx | |
+| `server.sh` / `start-server.ts` | **Bun** (or tsx) | `server.sh` uses the same version gate but launches the long-lived server directly, not through `run_ts()`. |
+| `scenario-runner.ts` | **Bun** (or tsx) | `cmd_scenario` delegates to `run_ts()`. |
 | `npm test` and CI | Node | Tests do not go through `run_ts()`. |
 
 ### Measured effect

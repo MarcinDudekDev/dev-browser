@@ -6,7 +6,7 @@
     "@/*": "./src/*"
   },
   "scripts": {
-    "start-server": "npx tsx builtins/start-server.ts",
+    "start-server": "./server.sh",
     "dev": "npx tsx --watch src/index.ts",
     "test": "node --import tsx --test 'src/**/*.test.ts'",
     "test:watch": "node --import tsx --test --watch 'src/**/*.test.ts'"

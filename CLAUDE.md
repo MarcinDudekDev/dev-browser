@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build and Development Commands
 
-Always use Node.js/npm instead of Bun.
+Use npm for dependency installation, the lockfile, tests, and CI; do not use `bun install`. TypeScript execution is intentionally mixed: `run_ts()` file scripts, `scenario-runner.ts`, and `server.sh` use Bun 1.4.0+ when present with the version-gated tsx fallback in `lib/bun-gate.sh`; stdin/heredoc scripts and `npm test` stay on Node/tsx. `DEV_BROWSER_FORCE_TSX=1` is the escape hatch. Never use `bun x tsx` — it launches tsx, which then spawns Node anyway.
 
 ```bash
 # Install dependencies (from skills/dev-browser/ directory)
@@ -99,8 +99,8 @@ await page.goto("https://example.com");
 await client.disconnect(); // Disconnects CDP but page stays alive on server
 ```
 
-## Node.js Guidelines
+## Runtime Guidelines
 
-- Use `npx tsx` for running TypeScript files
+- Use the local `./node_modules/.bin/tsx` when a TypeScript file must run under tsx; `npx tsx` adds avoidable startup cost
 - Use `dotenv` or similar if you need to load `.env` files
 - Use `node:fs` for file system operations

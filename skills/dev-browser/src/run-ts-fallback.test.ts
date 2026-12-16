@@ -11,7 +11,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, chmodSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -186,5 +186,53 @@ describe("run_ts bun version gate", () => {
     } finally {
       rmSync(f.dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("scenario runner runtime", () => {
+  test("cmd_scenario delegates scenario-runner.ts to run_ts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "scenario-runtime-"));
+    const scenario = join(dir, "probe.yaml");
+    writeFileSync(scenario, "name: probe\nsteps: []\n");
+    try {
+      const out = sh(
+        `cd "${SKILL_DIR}"; source "${SKILL_DIR}/lib/scripts.sh"; ` +
+        `start_server(){ return 0; }; ` +
+        `run_ts(){ printf 'RUN_TS'; printf ' <%s>' "$@"; printf '\\n'; }; ` +
+        `cmd_scenario "${scenario}"`,
+      );
+      assert.match(out, /RUN_TS <src\/scenario-runner\.ts>/);
+      assert.ok(out.includes(`<${scenario}>`), `scenario path missing from run_ts argv: ${out}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("server bun gate", () => {
+  test("server.sh uses the side-effect-free gate, not all of common.sh", () => {
+    // common.sh initializes default mode ports as a side effect. Sourcing it
+    // from server.sh once rewrote an explicit ephemeral CDP_PORT back to 9221.
+    const serverSh = readFileSync(join(SKILL_DIR, "server.sh"), "utf8");
+    assert.match(serverSh, /source "\$SCRIPT_DIR\/lib\/bun-gate\.sh"/);
+    assert.doesNotMatch(serverSh, /source "\$SCRIPT_DIR\/lib\/common\.sh"/);
+    assert.match(serverSh, /_run_ts_probe_bun/);
+    assert.match(serverSh, /exec "\$SERVER_BUN" run -- builtins\/start-server\.ts/);
+    assert.match(serverSh, /node_modules\/\.bin\/tsx builtins\/start-server\.ts/);
+  });
+
+  test("probing bun does not overwrite explicit server ports", () => {
+    const out = execFileSync(
+      "bash",
+      ["-c", `HTTP_PORT=51111; CDP_PORT=52222; source "${join(SKILL_DIR, "lib", "bun-gate.sh")}"; _run_ts_probe_bun >/dev/null 2>&1 || true; printf '%s %s' "$HTTP_PORT" "$CDP_PORT"`],
+      { encoding: "utf8" },
+    ).trim();
+    assert.strictEqual(out, "51111 52222");
+  });
+
+  test("dependency installation stays on npm even when bun is present", () => {
+    const serverSh = readFileSync(join(SKILL_DIR, "server.sh"), "utf8");
+    assert.match(serverSh, /npm install/);
+    assert.doesNotMatch(serverSh, /bun install/);
   });
 });

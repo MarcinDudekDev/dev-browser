@@ -107,9 +107,8 @@ cmd_scenario() {
     fi
 
     start_server || return 1
-    # Was `bun x tsx`. Bun never actually ran this code: `bun x` only fetches and
-    # launches the tsx binary, and tsx spawns node, so `bun x tsx --version`
-    # reports "node v26.6.0". It was a slower npx that also made bun a hard
-    # requirement for scenarios. Local tsx is the same runtime, one less binary.
-    cd "$DEV_BROWSER_DIR" && exec ./node_modules/.bin/tsx src/scenario-runner.ts "$SCENARIO_PATH"
+    # scenario-runner.ts is a file script, so it uses the same bun-or-tsx
+    # run_ts gate as --run scripts. Do not use `bun x tsx`: that only launches
+    # the tsx binary, which then spawns node.
+    cd "$DEV_BROWSER_DIR" && run_ts src/scenario-runner.ts "$SCENARIO_PATH"
 }

@@ -7,6 +7,11 @@ DEV_BROWSER_HOME="${DEV_BROWSER_HOME:-$HOME/.dev-browser}"
 SKILL_TMP_DIR="$DEV_BROWSER_HOME/tmp"
 mkdir -p "$SKILL_TMP_DIR"
 
+# Version-only bun probe shared with server.sh. Keep this separate from the
+# rest of common.sh: server.sh must not source the mode/port initialization
+# below before it has read its explicit HTTP_PORT/CDP_PORT environment.
+source "$(dirname "${BASH_SOURCE[0]}")/bun-gate.sh"
+
 # Config
 MAX_SCREENSHOT_DIM=7500
 DEBUG_LOG="$SKILL_TMP_DIR/debug.log"
@@ -154,10 +159,11 @@ VISUAL_DIFF="${VISUAL_DIFF:-$DEV_BROWSER_HOME/visual-diff}"
 #          and never reach here.
 #   tsx  — stdin/heredoc (inspect.sh, wplogin.sh, --watch-design). bun with
 #          no file is a REPL; these callers have always stayed on tsx.
-#   tsx  — server.sh / start-server.ts (not run_ts(); different failure
-#          mode: SIGKILL in launchPersistentContext).
-#   tsx  — scenario-runner.ts (not run_ts(); used to be `bun x tsx`, which
-#          never ran under bun — see commit 1d7f2cd).
+#   bun  — server.sh / start-server.ts when the version gate passes (since
+#          2026-12-16). Not run_ts(): the server is long-lived, but it reuses
+#          the same minimum-version probe and falls back to tsx.
+#   bun  — scenario-runner.ts through cmd_scenario (since 2026-12-16); it is
+#          a file script and takes the same version-gated fallback.
 #   node — npm test and CI. Tests do not go through run_ts(); do not add
 #          setup-bun as unused theater.
 #
@@ -168,28 +174,6 @@ VISUAL_DIFF="${VISUAL_DIFF:-$DEV_BROWSER_HOME/visual-diff}"
 # Fallback to tsx is silent on stderr (0-byte stderr is a hard requirement);
 # the reason is in the debug log.
 
-RUN_TS_MIN_BUN=1.4.0
-
-# 0 if $1 >= $2, both dotted versions. Strips a -prerelease suffix so
-# 1.4.0-canary compares as 1.4.0. Numeric, not string: 1.10.0 > 1.4.0.
-# No `read -a` (zsh-incompatible, and a failed parse compared 0.0.0==0.0.0
-# which would treat every bun as new enough — fail closed instead).
-_run_ts_semver_ge() {
-    local a="${1%%-*}" b="${2%%-*}" rest
-    local a1 a2 a3 b1 b2 b3
-    a1=${a%%.*}; rest=${a#*.}; [[ "$rest" == "$a" ]] && rest=0.0
-    a2=${rest%%.*}; a3=${rest#*.}; [[ "$a3" == "$rest" ]] && a3=0
-    a3=${a3%%.*}
-    b1=${b%%.*}; rest=${b#*.}; [[ "$rest" == "$b" ]] && rest=0.0
-    b2=${rest%%.*}; b3=${rest#*.}; [[ "$b3" == "$rest" ]] && b3=0
-    b3=${b3%%.*}
-    a1=${a1//[^0-9]/}; a2=${a2//[^0-9]/}; a3=${a3//[^0-9]/}
-    b1=${b1//[^0-9]/}; b2=${b2//[^0-9]/}; b3=${b3//[^0-9]/}
-    (( 10#${a1:-0} != 10#${b1:-0} )) && { (( 10#${a1:-0} > 10#${b1:-0} )); return; }
-    (( 10#${a2:-0} != 10#${b2:-0} )) && { (( 10#${a2:-0} > 10#${b2:-0} )); return; }
-    (( 10#${a3:-0} >= 10#${b3:-0} ))
-}
-
 # Cached: empty = not yet resolved, "-" = use tsx, otherwise path to bun.
 _RUN_TS_BUN=""
 
@@ -198,33 +182,30 @@ _run_ts_find_bun() {
         [[ "$_RUN_TS_BUN" != "-" ]] && { printf '%s' "$_RUN_TS_BUN"; return 0; }
         return 1
     fi
-    if [[ "${DEV_BROWSER_FORCE_TSX:-0}" == "1" ]]; then
-        log_debug "run_ts: FALLBACK to tsx — reason=forced (DEV_BROWSER_FORCE_TSX=1); bun not probed"
-        _RUN_TS_BUN="-"
-        return 1
-    fi
-    local cand ver
-    cand=$(command -v bun 2>/dev/null) || {
-        log_debug "run_ts: FALLBACK to tsx — reason=bun-not-found; no 'bun' on PATH; expected >= ${RUN_TS_MIN_BUN}"
-        _RUN_TS_BUN="-"
-        return 1
-    }
-    ver=$("$cand" --version 2>/dev/null) || {
-        log_debug "run_ts: FALLBACK to tsx — reason=version-probe-failed; '${cand} --version' did not run; expected >= ${RUN_TS_MIN_BUN}"
-        _RUN_TS_BUN="-"
-        return 1
-    }
-    if _run_ts_semver_ge "$ver" "$RUN_TS_MIN_BUN"; then
-        _RUN_TS_BUN="$cand"
-        printf '%s' "$cand"
+    if _run_ts_probe_bun; then
+        _RUN_TS_BUN="$_RUN_TS_PROBE_CAND"
+        printf '%s' "$_RUN_TS_BUN"
         return 0
     fi
-    # Names the reason AND the version actually seen. The fallback is silent on
-    # stderr by design (0-byte stderr is a hard requirement), so this line is the
-    # only trace. Someone chasing "dev-browser got slower" months from now should
-    # find the answer here rather than having to bisect: a too-old bun costs the
-    # ~94ms of interpreter startup this migration bought, and nothing announces it.
-    log_debug "run_ts: FALLBACK to tsx — reason=bun-too-old; saw ${ver} at ${cand}, need >= ${RUN_TS_MIN_BUN} (oven-sh/bun#31587 fixed the Playwright CDP hang; older bun hangs on connectOverCDP). Fix: brew upgrade bun"
+    case "$_RUN_TS_PROBE_REASON" in
+        forced)
+            log_debug "run_ts: FALLBACK to tsx — reason=forced (DEV_BROWSER_FORCE_TSX=1); bun not probed"
+            ;;
+        bun-not-found)
+            log_debug "run_ts: FALLBACK to tsx — reason=bun-not-found; no 'bun' on PATH; expected >= ${RUN_TS_MIN_BUN}"
+            ;;
+        version-probe-failed)
+            log_debug "run_ts: FALLBACK to tsx — reason=version-probe-failed; '${_RUN_TS_PROBE_CAND} --version' did not run; expected >= ${RUN_TS_MIN_BUN}"
+            ;;
+        bun-too-old)
+            # Names the reason AND the version actually seen. The fallback is silent on
+            # stderr by design (0-byte stderr is a hard requirement), so this line is the
+            # only trace. Someone chasing "dev-browser got slower" months from now should
+            # find the answer here rather than having to bisect: a too-old bun costs the
+            # ~94ms of interpreter startup this migration bought, and nothing announces it.
+            log_debug "run_ts: FALLBACK to tsx — reason=bun-too-old; saw ${_RUN_TS_PROBE_VER} at ${_RUN_TS_PROBE_CAND}, need >= ${RUN_TS_MIN_BUN} (oven-sh/bun#31587 fixed the Playwright CDP hang; older bun hangs on connectOverCDP). Fix: brew upgrade bun"
+            ;;
+    esac
     _RUN_TS_BUN="-"
     return 1
 }

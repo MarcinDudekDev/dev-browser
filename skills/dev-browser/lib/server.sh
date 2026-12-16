@@ -283,6 +283,48 @@ _kill_tree() {
     kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null
 }
 
+# PIDs listening on a TCP port, without pattern-scanning the process table.
+# macOS: netstat -anv carries the pid in field 11. Linux: ss carries pid=N.
+_port_listen_pids() {
+    local port="$1"
+    [[ -n "$port" ]] || return 0
+    if [[ "$OSTYPE" == darwin* ]]; then
+        netstat -anv -p tcp 2>/dev/null | awk -v suffix=".$port" '
+            $6 == "LISTEN" {
+                n = length($4)
+                if (substr($4, n - length(suffix) + 1) == suffix && !seen[$11]++) print $11
+            }
+        '
+    elif command -v ss >/dev/null 2>&1; then
+        ss -ltnp 2>/dev/null | awk -v suffix=":$port" '
+            /LISTEN/ {
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ (suffix "$")) {
+                        if (match($0, /pid=[0-9]+/)) print substr($0, RSTART + 4, RLENGTH - 4)
+                        break
+                    }
+                }
+            }
+        ' | awk '!seen[$1]++'
+    fi
+}
+
+# Kill the dev-browser server listening on one exact HTTP port. The port is the
+# identity: a foreign listener is never killed just because its command line
+# happens to contain a dev-browser-looking string.
+_kill_server_on_port() {
+    local port="$1" pid cmd
+    for pid in $(_port_listen_pids "$port"); do
+        cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+        if [[ "$cmd" == *"start-server.ts"* ]]; then
+            echo "  Reaping server PID $pid on port $port..." >&2
+            _kill_tree "$pid"
+        else
+            log_debug "_kill_server_on_port: pid $pid on port $port is foreign (${cmd:-unreadable}) — leaving it alone"
+        fi
+    done
+}
+
 # List registry pages on $SERVER_PORT that do NOT belong to this session's
 # project prefix. Empty output = safe to stop. Empty also when the server is
 # unreachable (it's dead — nothing to protect).
@@ -359,12 +401,13 @@ stop_server() {
                 fi
                 rm -f "$SERVER_PID_FILE"
             fi
-            # Kill orphaned Chromium on this mode's CDP port (not for user mode)
+            # Reap an orphaned server by the exact HTTP port it still holds,
+            # then kill orphaned Chromium on this mode's CDP port (not user mode).
+            _kill_server_on_port "$SERVER_PORT"
             if [[ "$m" != "user" ]]; then
                 _kill_cdp_browser "$CDP_PORT" "$m"
             fi
         done
-        pkill -f "start-server.ts" 2>/dev/null
         log_debug "All servers stopped"
         echo "All servers stopped" >&2
     else
@@ -379,16 +422,9 @@ stop_server() {
             fi
             rm -f "$SERVER_PID_FILE"
         fi
-        # Reap orphaned node servers still holding THIS mode's HTTP port.
-        # (The old `pkill -f "BROWSER_MODE=$mode.*start-server"` never matched
-        # anything — env vars aren't part of the process command line.)
-        local _orphan
-        for _orphan in $(pgrep -f "start-server.ts" 2>/dev/null); do
-            if lsof -nP -a -p "$_orphan" -iTCP:"$SERVER_PORT" -sTCP:LISTEN -t >/dev/null 2>&1; then
-                echo "  Reaping orphaned server PID $_orphan on port $SERVER_PORT..." >&2
-                _kill_tree "$_orphan"
-            fi
-        done
+        # Reap orphaned node servers still holding THIS mode's HTTP port. The
+        # port is the identity — no process-table pattern kill.
+        _kill_server_on_port "$SERVER_PORT"
         # Kill orphaned Chromium on this mode's CDP port (not for user mode)
         if [[ "$mode" != "user" ]]; then
             _kill_cdp_browser "$CDP_PORT" "$mode"

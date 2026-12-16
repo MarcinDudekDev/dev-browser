@@ -21,7 +21,7 @@ export interface ServeOptions {
   idleSweepIntervalMs?: number;
   /**
    * Stop the whole server after this long with no registered pages and no HTTP
-   * API activity (ms). 0 disables. Default: DEV_BROWSER_SERVER_IDLE_MIN minutes (10).
+   * API activity (ms). 0 disables. Default: DEV_BROWSER_SERVER_IDLE_MIN minutes (1).
    */
   serverIdleMs?: number;
 }

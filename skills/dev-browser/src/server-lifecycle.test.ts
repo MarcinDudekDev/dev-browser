@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
+import { chromium, type Browser } from "playwright";
 
 const SKILL_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const IDLE_MIN = "0.05"; // 3 seconds — small enough for tests, still minutes-shaped like production.
@@ -39,7 +40,9 @@ interface StartedServer {
 }
 
 async function waitForServer(httpPort: number, child: ChildProcess, output: () => string): Promise<void> {
-  const deadline = Date.now() + 20000;
+  // Chromium launches contend with the rest of this suite on a loaded Mac;
+  // the 2026-12-16 baseline lost one server at ~22s even though it was healthy.
+  const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`server exited during startup (code ${String(child.exitCode)}, signal ${String(child.signalCode)})\n${output()}`);
@@ -50,7 +53,7 @@ async function waitForServer(httpPort: number, child: ChildProcess, output: () =
     } catch { /* not up yet */ }
     await sleep(150);
   }
-  throw new Error(`server did not become healthy within 20s\n${output()}`);
+  throw new Error(`server did not become healthy within 30s\n${output()}`);
 }
 
 function waitForExit(child: ChildProcess, timeoutMs: number): Promise<{ code: number | null; signal: NodeJS.Signals | null } | null> {
@@ -149,9 +152,50 @@ describe("server lifecycle (real server.sh child processes)", () => {
     try {
       const exit = await waitForExit(started.child, 12000);
       assert.notStrictEqual(exit, null, `server did not idle-exit within 12s\n${started.output()}`);
+      assert.strictEqual(exit?.code, 0, `idle exit should be a clean exit 0\n${started.output()}`);
+      assert.doesNotMatch(started.output(), /unsettled top-level await/);
       assert.match(started.output(), /\[idle-exit\]/, "idle exit must be logged with its reason");
       assert.deepStrictEqual(chromePidsForProfile(started.profileDir), [], "idle exit must not leave Chrome behind");
     } finally {
+      await cleanupThrowawayServer(started);
+    }
+  });
+
+  test("an unregistered leftover tab does not veto server idle exit", async () => {
+    const started = await startThrowawayServer(IDLE_MIN);
+    let browser: Browser | null = null;
+    try {
+      const versionResponse = await fetch(`http://127.0.0.1:${started.cdpPort}/json/version`);
+      assert.strictEqual(versionResponse.status, 200);
+      const { webSocketDebuggerUrl } = await versionResponse.json() as { webSocketDebuggerUrl: string };
+      browser = await chromium.connectOverCDP(webSocketDebuggerUrl);
+      const session = await browser.newBrowserCDPSession();
+      let targetId = "";
+      try {
+        const created = await session.send("Target.createTarget", { url: "about:blank", background: true }) as { targetId: string };
+        targetId = created.targetId;
+      } finally {
+        await session.detach().catch(() => undefined);
+      }
+      assert.ok(targetId, "test setup must create an unregistered CDP tab");
+      const tabs = await (await fetch(`http://127.0.0.1:${started.cdpPort}/json/list`)).json() as Array<{ id?: string; type?: string; url?: string }>;
+      assert.ok(
+        tabs.some((tab) => tab.id === targetId && tab.type === "page"),
+        `unregistered target ${targetId} missing from CDP tab list: ${JSON.stringify(tabs)}`,
+      );
+      const registryResponse = await (await fetch(`http://127.0.0.1:${started.httpPort}/pages`)).json() as { pages?: string[] };
+      assert.deepStrictEqual(registryResponse.pages ?? [], [], "the leftover tab must not be registered");
+
+      const exit = await waitForExit(started.child, 12000);
+      assert.notStrictEqual(
+        exit,
+        null,
+        `an unregistered tab kept the server alive past its idle deadline\n${started.output()}`,
+      );
+      assert.strictEqual(exit?.code, 0, `idle exit should be a clean exit 0\n${started.output()}`);
+      assert.match(started.output(), /\[idle-exit\]/);
+    } finally {
+      if (browser) await browser.close().catch(() => undefined);
       await cleanupThrowawayServer(started);
     }
   });

@@ -63,7 +63,7 @@ const DEFAULT_IDLE_SWEEP_SEC = 60;
 // Server-level idle shutdown (msg#12554, 2026-12-16): an unused automation
 // browser is a macOS GUI app whose native Quit is held open by Chromium's
 // remote-debugging keepalive, so it must not sit around until reboot.
-const DEFAULT_SERVER_IDLE_MIN = 10;
+const DEFAULT_SERVER_IDLE_MIN = 1;
 const SERVER_IDLE_CHECK_MS = 1000;
 const MS_PER_SEC = 1000;
 const MS_PER_MIN = 60 * MS_PER_SEC;

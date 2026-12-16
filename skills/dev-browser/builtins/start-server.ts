@@ -243,5 +243,6 @@ process.on("unhandledRejection", (err) => {
   handleCrash(`Unhandled rejection: ${err}`);
 });
 
-// Keep the process running
-await new Promise(() => {});
+// The listening HTTP server keeps the process alive on its own. A never-settling
+// top-level promise here made idle shutdown end as Node exit 13 once cleanup had
+// closed every real handle.

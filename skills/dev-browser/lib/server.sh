@@ -165,8 +165,21 @@ start_server() {
         fi
     fi
 
-    # Cooldown: don't restart if we just restarted recently
-    if ! _is_restart_allowed; then
+    # Cooldown throttles RESTARTS of a live/wedged server, never a cold start.
+    # After an idle shutdown the pidfile is stale and the HTTP port is free; a
+    # caller seconds later must cold-start immediately instead of waiting out a
+    # 45s restart-storm cooldown for a server that no longer exists.
+    local cold_start=1
+    if [[ -n "$(_port_listen_pids "$SERVER_PORT")" ]]; then
+        cold_start=0
+    elif [[ -f "$SERVER_PID_FILE" ]]; then
+        local existing_pid
+        existing_pid=$(cat "$SERVER_PID_FILE" 2>/dev/null)
+        if [[ -n "$existing_pid" ]] && kill -0 "$existing_pid" 2>/dev/null; then
+            cold_start=0
+        fi
+    fi
+    if [[ $cold_start -eq 0 ]] && ! _is_restart_allowed; then
         local ts_file="$SKILL_TMP_DIR/restart-${mode}.timestamp"
         local last_restart=$(cat "$ts_file" 2>/dev/null || echo 0)
         local remaining=$(( RESTART_COOLDOWN - ($(date +%s) - last_restart) ))

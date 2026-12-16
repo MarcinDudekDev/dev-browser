@@ -1,4 +1,7 @@
 import { chromium, type Browser, type Page, type ElementHandle, type Frame } from "playwright";
+import { spawn } from "child_process";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
 import type {
   GetPageRequest,
   GetPageResponse,
@@ -420,10 +423,57 @@ export interface DevBrowserClient {
   ) => Promise<FillFormResult>;
 }
 
-export async function connect(serverUrl = "http://localhost:9222"): Promise<DevBrowserClient> {
+type LazyStartMode = "dev" | "stealth" | "user";
+
+// The client library is also a real entry point: a direct connect() after an
+// idle shutdown must cold-start the same server a dev-browser.sh command would.
+// Only the standard mode ports are auto-started — a custom port belongs to a
+// test or embedding application whose lifecycle this library cannot infer.
+function lazyStartModeFor(serverUrl: string): LazyStartMode | null {
+  if (process.env.DEV_BROWSER_CLIENT_AUTOSTART === "0") return null;
+  try {
+    const url = new URL(serverUrl);
+    if (!["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)) return null;
+    const modes: Record<string, LazyStartMode> = { "9220": "dev", "9224": "stealth", "9226": "user" };
+    return modes[url.port] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function startServerForMode(mode: LazyStartMode): Promise<void> {
+  const skillDir = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const launcher = join(skillDir, "dev-browser.sh");
+  await new Promise<void>((resolve, reject): void => {
+    const child = spawn(launcher, [`--${mode}`, "--server"], {
+      env: process.env,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer): void => { stderr += chunk.toString(); });
+    child.once("error", reject);
+    child.once("exit", (code: number | null): void => {
+      if (code === 0) resolve();
+      else reject(new Error(`dev-browser ${mode} server failed to start (exit ${String(code)}): ${stderr.trim()}`));
+    });
+  });
+}
+
+export async function connect(serverUrl = `http://localhost:${process.env.SERVER_PORT || "9220"}`): Promise<DevBrowserClient> {
   let browser: Browser | null = null;
   let wsEndpoint: string | null = null;
   let connectingPromise: Promise<Browser> | null = null;
+
+  async function fetchServerInfo(): Promise<Response> {
+    try {
+      return await fetch(serverUrl);
+    } catch (err) {
+      const mode = lazyStartModeFor(serverUrl);
+      if (!mode) throw err;
+      await startServerForMode(mode);
+      return fetch(serverUrl);
+    }
+  }
 
   async function ensureConnected(): Promise<Browser> {
     // Return existing connection if still active
@@ -439,8 +489,8 @@ export async function connect(serverUrl = "http://localhost:9222"): Promise<DevB
     // Start new connection with mutex
     connectingPromise = (async () => {
       try {
-        // Fetch wsEndpoint from server
-        const res = await fetch(serverUrl);
+        // Fetch wsEndpoint from server (cold-starting a standard-mode server if needed)
+        const res = await fetchServerInfo();
         if (!res.ok) {
           throw new Error(`Server returned ${res.status}: ${await res.text()}`);
         }
